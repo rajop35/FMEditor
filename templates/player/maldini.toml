@@ -1,0 +1,266 @@
+name = "Maldini"
+kind = "player"
+description = "Legendary defender blueprint: every defensive, positioning, leadership, and personality stat at 20, with all other outfield attributes high (15–19)."
+variables = []
+
+# Ability
+[[rules]]
+field = "attributes.ca"
+mode = "floor"
+value = { type = "u8", value = 195 }
+
+[[rules]]
+field = "attributes.pa"
+mode = "floor"
+value = { type = "u8", value = 200 }
+
+# Positions (two-footed CB / LB icon)
+[[rules]]
+field = "position.centre_back"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "position.left_back"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "position.wing_back_left"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+# Footedness
+[[rules]]
+field = "footedness.left"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "footedness.right"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+# Defensive & Core Technical = 20; other Technical = 15–19
+[[rules]]
+field = "attributes.technical.tackling"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.marking"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.heading"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.first_touch"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.technical.passing"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.technical.technique"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.technical.versatility"
+mode = "floor"
+value = { type = "u8", value = 19 }
+
+[[rules]]
+field = "attributes.technical.crossing"
+mode = "floor"
+value = { type = "u8", value = 17 }
+
+[[rules]]
+field = "attributes.technical.dribbling"
+mode = "floor"
+value = { type = "u8", value = 16 }
+
+[[rules]]
+field = "attributes.technical.finishing"
+mode = "floor"
+value = { type = "u8", value = 15 }
+
+[[rules]]
+field = "attributes.technical.long_shots"
+mode = "floor"
+value = { type = "u8", value = 15 }
+
+[[rules]]
+field = "attributes.technical.corners"
+mode = "floor"
+value = { type = "u8", value = 15 }
+
+[[rules]]
+field = "attributes.technical.free_kicks"
+mode = "floor"
+value = { type = "u8", value = 15 }
+
+[[rules]]
+field = "attributes.technical.long_throws"
+mode = "floor"
+value = { type = "u8", value = 15 }
+
+[[rules]]
+field = "attributes.technical.penalty_taking"
+mode = "floor"
+value = { type = "u8", value = 16 }
+
+# Defensive & Leader Mentals = 20; others = 15–18
+[[rules]]
+field = "attributes.mental.positioning"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.anticipation"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.concentration"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.composure"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.decisions"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.bravery"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.determination"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.leadership"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.teamwork"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.work_rate"
+mode = "floor"
+value = { type = "u8", value = 19 }
+
+[[rules]]
+field = "attributes.mental.vision"
+mode = "floor"
+value = { type = "u8", value = 17 }
+
+[[rules]]
+field = "attributes.mental.off_the_ball"
+mode = "floor"
+value = { type = "u8", value = 16 }
+
+[[rules]]
+field = "attributes.mental.flair"
+mode = "floor"
+value = { type = "u8", value = 15 }
+
+[[rules]]
+field = "attributes.mental.aggression"
+mode = "floor"
+value = { type = "u8", value = 15 }
+
+# Physical (core CB power/endurance = 20, pace/agility = 17–19)
+[[rules]]
+field = "attributes.physical.strength"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.physical.jumping_reach"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.physical.natural_fitness"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.physical.stamina"
+mode = "floor"
+value = { type = "u8", value = 19 }
+
+[[rules]]
+field = "attributes.physical.balance"
+mode = "floor"
+value = { type = "u8", value = 19 }
+
+[[rules]]
+field = "attributes.physical.pace"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.physical.acceleration"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.physical.agility"
+mode = "floor"
+value = { type = "u8", value = 17 }
+
+# Hidden / Personality (model citizen defender)
+[[rules]]
+field = "attributes.hidden.professionalism"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.hidden.loyalty"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.hidden.pressure"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.hidden.sportsmanship"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.hidden.temperament"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.hidden.ambition"
+mode = "floor"
+value = { type = "u8", value = 19 }
+
+[[rules]]
+field = "attributes.hidden.adaptability"
+mode = "floor"
+value = { type = "u8", value = 18 }

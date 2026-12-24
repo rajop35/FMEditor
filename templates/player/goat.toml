@@ -1,0 +1,311 @@
+name = "GOAT"
+kind = "player"
+description = "Maxes every outfield, mental, physical, hidden, and footedness stat to 20 (CA/PA 200) — only Aggression is set to 12."
+variables = []
+
+# Ability
+[[rules]]
+field = "attributes.ca"
+mode = "set"
+value = { type = "u8", value = 200 }
+
+[[rules]]
+field = "attributes.pa"
+mode = "set"
+value = { type = "u8", value = 200 }
+
+[[rules]]
+field = "attributes.rca"
+mode = "set"
+value = { type = "u8", value = 200 }
+
+# Technical (all 20)
+[[rules]]
+field = "attributes.technical.corners"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.crossing"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.dribbling"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.finishing"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.first_touch"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.free_kicks"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.heading"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.long_shots"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.long_throws"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.marking"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.passing"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.penalty_taking"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.tackling"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.technique"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.technical.versatility"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+# Mental (all 20 EXCEPT Aggression = 12)
+[[rules]]
+field = "attributes.mental.aggression"
+mode = "set"
+value = { type = "u8", value = 12 }
+
+[[rules]]
+field = "attributes.mental.anticipation"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.bravery"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.composure"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.concentration"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.decisions"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.determination"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.flair"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.leadership"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.off_the_ball"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.positioning"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.teamwork"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.vision"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.mental.work_rate"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+# Physical (all 20)
+[[rules]]
+field = "attributes.physical.acceleration"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.physical.agility"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.physical.balance"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.physical.jumping_reach"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.physical.natural_fitness"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.physical.pace"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.physical.stamina"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.physical.strength"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+# Hidden & Personality (all 20)
+[[rules]]
+field = "attributes.hidden.adaptability"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.hidden.ambition"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.hidden.loyalty"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.hidden.pressure"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.hidden.professionalism"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.hidden.sportsmanship"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.hidden.temperament"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+# Goalkeeping (all 20 — truly everything max)
+[[rules]]
+field = "attributes.goalkeeping.aerial_reach"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.goalkeeping.command_of_area"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.goalkeeping.communication"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.goalkeeping.eccentricity"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.goalkeeping.handling"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.goalkeeping.kicking"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.goalkeeping.one_on_ones"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.goalkeeping.punching"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.goalkeeping.reflexes"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.goalkeeping.rushing_out"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.goalkeeping.throwing"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+# Footedness
+[[rules]]
+field = "footedness.left"
+mode = "set"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "footedness.right"
+mode = "set"
+value = { type = "u8", value = 20 }

@@ -50,6 +50,10 @@ enum FieldEncoding {
     I32,
     /// Little-endian u32 (contract wage, UID).
     U32,
+    /// Little-endian u64 (PPM traits bitmask).
+    U64,
+    /// Virtual `age` mapped directly to `dob.year` (`u16` at `+0x312`): `age = 2026 - dob_year`.
+    AgeFromDobYear,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -62,8 +66,9 @@ impl LiveAddr {
     fn byte_len(&self) -> usize {
         match self.encoding {
             FieldEncoding::DirectU8 { .. } | FieldEncoding::EncodedU8 => 1,
-            FieldEncoding::U16 { .. } => 2,
+            FieldEncoding::U16 { .. } | FieldEncoding::AgeFromDobYear => 2,
             FieldEncoding::I32 | FieldEncoding::U32 => 4,
+            FieldEncoding::U64 => 8,
         }
     }
 
@@ -74,16 +79,34 @@ impl LiveAddr {
             FieldEncoding::U16 { .. } => Some(FieldValue::I32(i32::from(u16::from_le_bytes(
                 bytes.get(..2)?.try_into().ok()?,
             )))),
+            FieldEncoding::AgeFromDobYear => {
+                let yr = u16::from_le_bytes(bytes.get(..2)?.try_into().ok()?);
+                if (1950..=2020).contains(&yr) {
+                    Some(FieldValue::U8(2026u16.saturating_sub(yr).clamp(14, 60) as u8))
+                } else {
+                    None
+                }
+            }
             FieldEncoding::I32 => Some(FieldValue::I64(i64::from(i32::from_le_bytes(
                 bytes.get(..4)?.try_into().ok()?,
             )))),
             FieldEncoding::U32 => Some(FieldValue::I64(i64::from(u32::from_le_bytes(
                 bytes.get(..4)?.try_into().ok()?,
             )))),
+            FieldEncoding::U64 => Some(FieldValue::U64(u64::from_le_bytes(
+                bytes.get(..8)?.try_into().ok()?,
+            ))),
         }
     }
 
     fn encode(&self, value: &FieldValue) -> Result<Vec<u8>, BackendError> {
+        if matches!(self.encoding, FieldEncoding::U64) {
+            let v = match value {
+                FieldValue::U64(u) | FieldValue::Flags(u) => *u,
+                _ => value.as_f64().ok_or_else(|| BackendError::Other("expected numeric value".into()))? as u64,
+            };
+            return Ok(v.to_le_bytes().to_vec());
+        }
         let num = value
             .as_f64()
             .ok_or_else(|| BackendError::Other("expected numeric value".into()))?;
@@ -100,6 +123,11 @@ impl LiveAddr {
                 let v = num.round().clamp(0.0, f64::from(max)) as u16;
                 v.to_le_bytes().to_vec()
             }
+            FieldEncoding::AgeFromDobYear => {
+                let age = num.round().clamp(14.0, 60.0) as u16;
+                let yr = 2026u16.saturating_sub(age).clamp(1950, 2015);
+                yr.to_le_bytes().to_vec()
+            }
             FieldEncoding::I32 => {
                 let v = num
                     .round()
@@ -110,6 +138,7 @@ impl LiveAddr {
                 let v = num.round().clamp(0.0, f64::from(u32::MAX)) as u32;
                 v.to_le_bytes().to_vec()
             }
+            FieldEncoding::U64 => unreachable!(),
         })
     }
 }
@@ -217,6 +246,12 @@ const PLAYER_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
     ("condition.morale", 0x026C, FieldEncoding::DirectU8 { max: 20 }),
     ("contract.wage", 0x0248, FieldEncoding::U32),
     ("reputation", 0x0260, FieldEncoding::U16 { max: 10_000 }),
+    // Identity / Career (verified from barak14/fm-editor GPL-3.0 FM26 schema)
+    ("height", 0x022E, FieldEncoding::U16 { max: 250 }),
+    ("dob.day", 0x0310, FieldEncoding::U16 { max: 366 }),
+    ("dob.year", 0x0312, FieldEncoding::U16 { max: 2015 }),
+    ("age", 0x0312, FieldEncoding::AgeFromDobYear),
+    ("traits_mask", 0x0348, FieldEncoding::U64),
 ];
 
 const STAFF_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
@@ -492,8 +527,9 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             };
             let slice = match enc {
                 FieldEncoding::DirectU8 { .. } | FieldEncoding::EncodedU8 => buf.get(off..off + 1),
-                FieldEncoding::U16 { .. } => buf.get(off..off + 2),
+                FieldEncoding::U16 { .. } | FieldEncoding::AgeFromDobYear => buf.get(off..off + 2),
                 FieldEncoding::I32 | FieldEncoding::U32 => buf.get(off..off + 4),
+                FieldEncoding::U64 => buf.get(off..off + 8),
             };
             if let Some(s) = slice {
                 if let Some(val) = la.decode(s) {
@@ -552,8 +588,9 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             };
             let slice = match enc {
                 FieldEncoding::DirectU8 { .. } | FieldEncoding::EncodedU8 => buf.get(off..off + 1),
-                FieldEncoding::U16 { .. } => buf.get(off..off + 2),
+                FieldEncoding::U16 { .. } | FieldEncoding::AgeFromDobYear => buf.get(off..off + 2),
                 FieldEncoding::I32 | FieldEncoding::U32 => buf.get(off..off + 4),
+                FieldEncoding::U64 => buf.get(off..off + 8),
             };
             if let Some(s) = slice {
                 if let Some(val) = la.decode(s) {

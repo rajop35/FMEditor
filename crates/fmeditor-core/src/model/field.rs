@@ -112,6 +112,8 @@ pub fn numeric_bounds(path: &FieldPath) -> Option<(f64, f64)> {
             "condition.morale" | "condition.fitness" | "condition.sharpness" => Some((1.0, 100.0)),
             "contract.years_remaining" => Some((0.0, 99.0)),
             "age" => Some((14.0, 60.0)),
+            "dob.year" => Some((1950.0, 2015.0)),
+            "height" => Some((120.0, 230.0)),
             "injury.days_remaining" => Some((0.0, 365.0)),
             "ban.matches_remaining" => Some((0.0, 50.0)),
             "stadium.capacity" => Some((0.0, 250_000.0)),
@@ -207,6 +209,100 @@ impl FromStr for FieldPath {
     }
 }
 
+/// Calculates synced `attributes.ca` and `attributes.pa` updates whenever 1-20 `attributes.*`
+/// fields are edited (or when `ca` is raised above `pa`).
+pub fn recompute_ca_pa(
+    entity: &Entity,
+    updated: &std::collections::BTreeMap<FieldPath, FieldValue>,
+) -> Vec<(FieldPath, FieldValue)> {
+    if !matches!(entity.kind, EntityKind::Player | EntityKind::Staff) {
+        return Vec::new();
+    }
+    let ca_path = FieldPath::from("attributes.ca");
+    let pa_path = FieldPath::from("attributes.pa");
+
+    let touched_attr_20 = updated.keys().any(|p| {
+        p.0.starts_with("attributes.")
+            && !matches!(p.0.as_str(), "attributes.ca" | "attributes.pa" | "attributes.rca")
+            && numeric_bounds(p) == Some((1.0, 20.0))
+    });
+    let explicit_ca = updated.contains_key(&ca_path);
+    let explicit_pa = updated.contains_key(&pa_path);
+
+    let mut out = Vec::new();
+    let get_merged = |path: &FieldPath| -> Option<f64> {
+        updated
+            .get(path)
+            .or_else(|| entity.fields.get(path))
+            .and_then(FieldValue::as_f64)
+    };
+
+    let current_ca_val = entity.fields.get(&ca_path);
+    let current_pa_val = entity.fields.get(&pa_path);
+    let mut target_ca = get_merged(&ca_path);
+
+    if touched_attr_20 && !explicit_ca && current_ca_val.is_some() {
+        let is_gk = entity.kind == EntityKind::Player
+            && get_merged(&FieldPath::from("position.goalkeeper")).unwrap_or(0.0) >= 15.0;
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        for (path, orig_val) in &entity.fields {
+            if !path.0.starts_with("attributes.") {
+                continue;
+            }
+            if matches!(path.0.as_str(), "attributes.ca" | "attributes.pa" | "attributes.rca") {
+                continue;
+            }
+            if numeric_bounds(path) != Some((1.0, 20.0)) {
+                continue;
+            }
+            if entity.kind == EntityKind::Player {
+                if path.0.starts_with("attributes.hidden.") {
+                    continue;
+                }
+                if is_gk && path.0.starts_with("attributes.technical.") {
+                    continue;
+                }
+                if !is_gk && path.0.starts_with("attributes.goalkeeping.") {
+                    continue;
+                }
+            }
+            let v = updated.get(path).unwrap_or(orig_val).as_f64();
+            if let Some(num) = v {
+                sum += num;
+                count += 1;
+            }
+        }
+        if count > 0 {
+            let avg = sum / count as f64;
+            let est_ca = (avg * 10.0).round().clamp(1.0, 200.0);
+            target_ca = Some(est_ca);
+            if let Some(old_ca) = current_ca_val {
+                if let Some(new_ca) = old_ca.with_numeric(est_ca) {
+                    if &new_ca != old_ca {
+                        out.push((ca_path.clone(), new_ca));
+                    }
+                }
+            }
+        }
+    }
+
+    if !explicit_pa {
+        if let (Some(ca), Some(old_pa)) = (target_ca, current_pa_val) {
+            let cur_pa = old_pa.as_f64().unwrap_or(0.0);
+            if ca > cur_pa {
+                if let Some(new_pa) = old_pa.with_numeric(ca.clamp(1.0, 200.0)) {
+                    if &new_pa != old_pa {
+                        out.push((pa_path, new_pa));
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +342,31 @@ mod tests {
         assert!(attributes.iter().any(|(path, _)| path.0 == "attributes.technical.finishing"));
         assert!(attributes.iter().any(|(path, _)| path.0 == "attributes.hidden.professionalism"));
         assert_eq!(attr_20_fields(&entity, true).len(), 4);
+    }
+
+    #[test]
+    fn recompute_ca_pa_scales_from_outfield_attributes_and_bumps_pa() {
+        let entity = Entity {
+            id: super::super::EntityId(2),
+            kind: EntityKind::Player,
+            name: "Star".into(),
+            fields: BTreeMap::from([
+                (FieldPath::from("attributes.ca"), FieldValue::U8(120)),
+                (FieldPath::from("attributes.pa"), FieldValue::U8(150)),
+                (FieldPath::from("attributes.technical.finishing"), FieldValue::U8(12)),
+                (FieldPath::from("attributes.mental.composure"), FieldValue::U8(12)),
+                (FieldPath::from("attributes.physical.pace"), FieldValue::U8(12)),
+                (FieldPath::from("attributes.goalkeeping.reflexes"), FieldValue::U8(1)),
+                (FieldPath::from("position.goalkeeper"), FieldValue::U8(1)),
+            ]),
+        };
+        let updates = BTreeMap::from([
+            (FieldPath::from("attributes.technical.finishing"), FieldValue::U8(20)),
+            (FieldPath::from("attributes.mental.composure"), FieldValue::U8(20)),
+            (FieldPath::from("attributes.physical.pace"), FieldValue::U8(20)),
+        ]);
+        let synced = recompute_ca_pa(&entity, &updates);
+        assert!(synced.contains(&(FieldPath::from("attributes.ca"), FieldValue::U8(200))));
+        assert!(synced.contains(&(FieldPath::from("attributes.pa"), FieldValue::U8(200))));
     }
 }

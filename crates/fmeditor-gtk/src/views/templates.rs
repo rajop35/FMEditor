@@ -37,6 +37,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         .unwrap_or_default();
     let store: Rc<RefCell<TargetListStore>> = Rc::new(RefCell::new(initial_store));
     let active_list_name: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let render_templates_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let syncing_combo: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(false));
     let pinned_targets: Rc<RefCell<BTreeSet<EntityId>>> = Rc::new(RefCell::new(BTreeSet::new()));
     let pinned_kind: Rc<RefCell<Option<EntityKind>>> = Rc::new(RefCell::new(None));
@@ -165,6 +166,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let add_members_btn = add_members_btn.clone();
         let clear_list_btn = clear_list_btn.clone();
         let delete_list_btn = delete_list_btn.clone();
+        let rt_slot = Rc::clone(&render_templates_slot);
         Rc::new(move || {
             selected_badge.remove_css_class("chip-ok");
             selected_badge.remove_css_class("attr-mid");
@@ -182,11 +184,17 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                         list.kind.map(|kind| format!("{kind:?}")).unwrap_or_else(|| "ANY".into())
                     ));
                     selected_badge.add_css_class("chip-ok");
+                    if let Some(rt) = rt_slot.borrow().as_ref() {
+                        rt();
+                    }
                     return;
                 }
             }
             selected_badge.set_text("FILTER MODE");
             selected_badge.add_css_class("attr-mid");
+            if let Some(rt) = rt_slot.borrow().as_ref() {
+                rt();
+            }
         })
     };
 
@@ -538,7 +546,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     }
 
     // Template Cards Renderer
-    let templates_store: Rc<RefCell<Vec<(String, EditTemplate)>>> = Rc::new(RefCell::new(Vec::new()));
+    let templates_store: Rc<RefCell<Vec<(String, Option<std::path::PathBuf>, EditTemplate)>>> =
+        Rc::new(RefCell::new(Vec::new()));
     let render_templates: Rc<dyn Fn()> = {
         let templates_store = Rc::clone(&templates_store);
         let list_box = list_box.clone();
@@ -547,10 +556,13 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let status = status.clone();
         let store = Rc::clone(&store);
         let active_list_name = Rc::clone(&active_list_name);
+        let rt_slot_for_card = Rc::clone(&render_templates_slot);
         let _ = (&pinned_targets, &pinned_kind);
         Rc::new(move || {
             let mut items = Vec::new();
             for (tag, source) in [
+                ("BUNDLED", include_str!("../../../../templates/player/goat.toml")),
+                ("BUNDLED", include_str!("../../../../templates/player/maldini.toml")),
                 ("BUNDLED", include_str!("../../../../templates/player/wonderkid_booster.toml")),
                 ("BUNDLED", include_str!("../../../../templates/player/elite_striker.toml")),
                 ("BUNDLED", include_str!("../../../../templates/player/match_ready_heal.toml")),
@@ -559,31 +571,34 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 ("BUNDLED", include_str!("../../../../templates/club/youth_academy_max.toml")),
             ] {
                 if let Ok(tpl) = EditTemplate::from_toml(source) {
-                    items.push((tag.to_owned(), tpl));
+                    items.push((tag.to_owned(), None, tpl));
                 }
             }
-            for (_path, tpl) in load_user_templates() {
-                items.push(("USER".to_owned(), tpl));
+            for (path, tpl) in load_user_templates() {
+                items.push(("USER".to_owned(), Some(path), tpl));
             }
             *templates_store.borrow_mut() = items;
 
             while let Some(child) = list_box.first_child() {
                 list_box.remove(&child);
             }
-            for (tag, tpl) in templates_store.borrow().iter() {
+            for (tag, user_path, tpl) in templates_store.borrow().iter() {
                 list_box.append(&template_card(
                     tag,
+                    user_path.clone(),
                     tpl.clone(),
                     state.clone(),
                     filter_entry.clone(),
                     Rc::clone(&store),
                     Rc::clone(&active_list_name),
+                    Rc::clone(&rt_slot_for_card),
                     status.clone(),
                 ));
             }
         })
     };
 
+    *render_templates_slot.borrow_mut() = Some(Rc::clone(&render_templates));
     render_templates();
 
     let render_reload = Rc::clone(&render_templates);
@@ -825,17 +840,33 @@ fn show_add_items_picker(
     dialog.present();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn template_card(
     origin: &str,
+    user_path: Option<std::path::PathBuf>,
     tpl: EditTemplate,
     state: AppState,
     filter_entry: gtk::Entry,
     store: Rc<RefCell<TargetListStore>>,
     active_list_name: Rc<RefCell<Option<String>>>,
+    render_templates_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
     status: gtk::Label,
 ) -> gtk::Box {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
     card.add_css_class("retro-panel");
+
+    // Visual type lock when a Saved Target List is active.
+    let active_lock: Option<(String, Option<EntityKind>, bool)> = active_list_name
+        .borrow()
+        .as_deref()
+        .and_then(|name| store.borrow().get(name).map(|l| (l.name.clone(), l.kind, l.entries.is_empty())));
+    let (allowed, lock_label) = match active_lock {
+        None => (true, "[PREVIEW & APPLY]".to_owned()),
+        Some((_, _, true)) => (false, "[LIST IS EMPTY]".to_owned()),
+        Some((_, Some(k), false)) if k == tpl.kind => (true, "[PREVIEW & APPLY]".to_owned()),
+        Some((_, Some(k), false)) => (false, format!("[{:?} LIST ONLY]", k).to_uppercase()),
+        Some((_, None, false)) => (false, "[TYPE MISMATCH]".to_owned()),
+    };
 
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let title = gtk::Label::new(Some(&tpl.name.to_uppercase()));
@@ -856,8 +887,33 @@ fn template_card(
         if origin == "USER" { "chip-unh" } else { "attr-mid" },
     ));
 
-    let apply_btn = gtk::Button::with_label("[PREVIEW & APPLY]");
-    apply_btn.add_css_class("retro-accent");
+    if let Some(path_to_delete) = user_path {
+        let del_btn = gtk::Button::with_label("[DELETE]");
+        del_btn.add_css_class("retro-danger");
+        let st_del = status.clone();
+        let tpl_del_name = tpl.name.clone();
+        let rt_del = render_templates_slot;
+        del_btn.connect_clicked(move |_| {
+            match std::fs::remove_file(&path_to_delete) {
+                Ok(()) => {
+                    st_del.set_text(&format!("[DELETED] Removed user template '{tpl_del_name}'."));
+                    if let Some(rt) = rt_del.borrow().as_ref() {
+                        rt();
+                    }
+                }
+                Err(err) => st_del.set_text(&format!("[ERR] Could not delete template: {err}")),
+            }
+        });
+        top.append(&del_btn);
+    }
+
+    let apply_btn = gtk::Button::with_label(&lock_label);
+    if allowed {
+        apply_btn.add_css_class("retro-accent");
+    } else {
+        apply_btn.set_sensitive(false);
+        card.set_opacity(0.6);
+    }
     top.append(&apply_btn);
     card.append(&top);
 

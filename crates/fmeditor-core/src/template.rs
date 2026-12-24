@@ -255,6 +255,8 @@ mod tests {
     #[test]
     fn bundled_templates_follow_the_documented_schema() {
         for source in [
+            include_str!("../../../templates/player/goat.toml"),
+            include_str!("../../../templates/player/maldini.toml"),
             include_str!("../../../templates/player/wonderkid_booster.toml"),
             include_str!("../../../templates/player/elite_striker.toml"),
             include_str!("../../../templates/player/match_ready_heal.toml"),

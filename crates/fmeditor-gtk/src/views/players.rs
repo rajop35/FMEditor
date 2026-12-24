@@ -5,6 +5,7 @@ use crate::{
 };
 use adw::prelude::*;
 use fmeditor_core::{
+    backend::BackendMode,
     freeze::FreezeRule,
     model::{numeric_bounds, Entity, EntityId, EntityKind, FieldPath, FieldValue},
     search::SearchIndex,
@@ -306,8 +307,13 @@ fn populate_player_detail(container: &gtk::Box, player: &Entity, state: &AppStat
     let morale = player.field("condition.morale").and_then(FieldValue::as_f64).unwrap_or(0.0);
     let fitness = player.field("condition.fitness").and_then(FieldValue::as_f64).unwrap_or(0.0);
     let sharpness = player.field("condition.sharpness").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let morale_disp = if state.backend().mode() == BackendMode::Demo {
+        format!("{morale:.0}%")
+    } else {
+        format!("{morale:.0}/20")
+    };
     let meta = gtk::Label::new(Some(&format!(
-        "ID #{}  |  AGE {age:.0}  |  CONTRACT {years:.0}Y  |  WAGE {wage}  |  MORALE {morale:.0}%  |  FIT {fitness:.0}%  |  SHARP {sharpness:.0}%",
+        "ID #{}  |  AGE {age:.0}  |  CONTRACT {years:.0}Y  |  WAGE {wage}  |  MORALE {morale_disp}  |  FIT {fitness:.0}%  |  SHARP {sharpness:.0}%",
         player.id.0
     )));
     meta.add_css_class("retro-mono");
@@ -348,8 +354,9 @@ fn populate_player_detail(container: &gtk::Box, player: &Entity, state: &AppStat
         ("status.banned", FieldValue::Bool(false)),
         ("ban.matches_remaining", FieldValue::U8(0)),
     ]));
+    let max_morale = if state.backend().mode() == BackendMode::Demo { 100 } else { 20 };
     quick_row.append(&quick_btn("[MAX MORALE]", "retro-accent", state, player, "Max morale", vec![
-        ("condition.morale", FieldValue::U8(100)),
+        ("condition.morale", FieldValue::U8(max_morale)),
         ("status.unhappy", FieldValue::Bool(false)),
     ]));
     quick_row.append(&quick_btn("[MAX FIT]", "retro-accent", state, player, "Max fitness & sharpness", vec![
@@ -381,6 +388,10 @@ fn populate_player_detail(container: &gtk::Box, player: &Entity, state: &AppStat
     core_panel.append(&core_grid);
     container.append(&core_panel);
 
+    // Identity, Club, Country, Age/DOB, Height & Never Retire panel
+    let id_panel = build_identity_panel(player, state);
+    container.append(&id_panel);
+
     // Tabbed FM-style 1-20 attribute grids
     let notebook = gtk::Notebook::new();
     for (tab_title, fields) in [
@@ -405,6 +416,213 @@ fn populate_player_detail(container: &gtk::Box, player: &Entity, state: &AppStat
         notebook.append_page(&grid, Some(&gtk::Label::new(Some(tab_title))));
     }
     container.append(&notebook);
+}
+
+fn build_identity_panel(player: &Entity, state: &AppState) -> gtk::Box {
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    panel.add_css_class("retro-panel");
+    panel.append(&section_label("Identity, Age/DOB, Height, Country, Club & Career"));
+
+    let row1 = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    // Age -> adapts DOB year automatically
+    let dob_year = player.field("dob.year").and_then(FieldValue::as_f64).unwrap_or(2000.0);
+    let dob_day = player.field("dob.day").and_then(FieldValue::as_f64).unwrap_or(1.0);
+    let age_val = player.field("age").and_then(FieldValue::as_f64).unwrap_or(2026.0 - dob_year);
+    row1.append(&gtk::Label::new(Some("AGE")));
+    let age_spin = gtk::SpinButton::with_range(14.0, 60.0, 1.0);
+    age_spin.set_value(age_val.clamp(14.0, 60.0));
+    age_spin.set_width_chars(4);
+    let age_btn = gtk::Button::with_label("SET");
+    let st_age = state.clone();
+    let pid_age = player.id;
+    let old_age = player.fields.get(&FieldPath::from("age")).cloned();
+    let age_sp_cb = age_spin.clone();
+    age_btn.connect_clicked(move |_| {
+        let Some(old) = old_age.clone() else { return };
+        let Some(new) = old.with_numeric(age_sp_cb.value().clamp(14.0, 60.0)) else { return };
+        let mut tx = BTreeMap::new();
+        tx.insert(
+            pid_age,
+            (
+                [(FieldPath::from("age"), old)].into(),
+                [(FieldPath::from("age"), new)].into(),
+            ),
+        );
+        if let Err(err) = st_age.commit_batch("Edit Age & adapt DOB", &tx) {
+            st_age.status_label.set_text(&format!("[ERR] {err}"));
+        }
+    });
+    let dob_lbl = gtk::Label::new(Some(&format!("(DOB: Day {dob_day:.0}/{dob_year:.0})")));
+    dob_lbl.add_css_class("retro-dim");
+    row1.append(&age_spin);
+    row1.append(&age_btn);
+    row1.append(&dob_lbl);
+
+    // Height (cm)
+    let h_val = player.field("height").and_then(FieldValue::as_f64).unwrap_or(180.0);
+    row1.append(&gtk::Label::new(Some("HEIGHT (cm)")));
+    let h_spin = gtk::SpinButton::with_range(120.0, 230.0, 1.0);
+    h_spin.set_value(h_val.clamp(120.0, 230.0));
+    h_spin.set_width_chars(5);
+    let h_btn = gtk::Button::with_label("SET");
+    let st_h = state.clone();
+    let pid_h = player.id;
+    let old_h = player.fields.get(&FieldPath::from("height")).cloned();
+    let h_sp_cb = h_spin.clone();
+    h_btn.connect_clicked(move |_| {
+        let Some(old) = old_h.clone() else { return };
+        let Some(new) = old.with_numeric(h_sp_cb.value().clamp(120.0, 230.0)) else { return };
+        let mut tx = BTreeMap::new();
+        tx.insert(
+            pid_h,
+            (
+                [(FieldPath::from("height"), old)].into(),
+                [(FieldPath::from("height"), new)].into(),
+            ),
+        );
+        if let Err(err) = st_h.commit_batch("Edit Height", &tx) {
+            st_h.status_label.set_text(&format!("[ERR] {err}"));
+        }
+    });
+    row1.append(&h_spin);
+    row1.append(&h_btn);
+
+    // Never Retire button (sets PPM bit 50 "Will Play As Long As Possible", clears bit 49, freezes age/dob.year)
+    const BIT_RETIRE_AT_TOP: u64 = 1u64 << 49;
+    const BIT_PLAY_LONG: u64 = 1u64 << 50;
+    let cur_mask = match player.field("traits_mask") {
+        Some(FieldValue::U64(m)) => *m,
+        _ => 0,
+    };
+    let already_never = (cur_mask & BIT_PLAY_LONG) != 0
+        && state.freezes.borrow().is_frozen(player.id, &FieldPath::from("age"));
+    let nr_btn = gtk::Button::with_label(if already_never {
+        "[★ NEVER RETIRE: ON]"
+    } else {
+        "[★ NEVER RETIRE]"
+    });
+    nr_btn.add_css_class(if already_never { "retro-freeze-on" } else { "retro-gold" });
+    nr_btn.set_tooltip_text(Some(
+        "Sets career trait 'Play As Long As Possible', clears 'Retire At Top', and freezes Age/DOB against retirement.",
+    ));
+    let st_nr = state.clone();
+    let pid_nr = player.id;
+    let old_mask_opt = player.fields.get(&FieldPath::from("traits_mask")).cloned();
+    let age_opt = player.fields.get(&FieldPath::from("age")).cloned();
+    let dob_yr_opt = player.fields.get(&FieldPath::from("dob.year")).cloned();
+    nr_btn.connect_clicked(move |_| {
+        if let Some(old_m) = old_mask_opt.clone() {
+            let new_m = (cur_mask & !BIT_RETIRE_AT_TOP) | BIT_PLAY_LONG;
+            let mut tx = BTreeMap::new();
+            tx.insert(
+                pid_nr,
+                (
+                    [(FieldPath::from("traits_mask"), old_m)].into(),
+                    [(FieldPath::from("traits_mask"), FieldValue::U64(new_m))].into(),
+                ),
+            );
+            let _ = st_nr.commit_batch("Enable Never Retire trait", &tx);
+        }
+        if let Some(a) = age_opt.clone() {
+            st_nr.freezes.borrow_mut().add(FreezeRule {
+                entity_id: pid_nr,
+                field: FieldPath::from("age"),
+                value: a,
+            });
+        }
+        if let Some(y) = dob_yr_opt.clone() {
+            st_nr.freezes.borrow_mut().add(FreezeRule {
+                entity_id: pid_nr,
+                field: FieldPath::from("dob.year"),
+                value: y,
+            });
+        }
+        let _ = st_nr.persist_freezes_safe();
+        st_nr.notify_changed(&format!(
+            "[NEVER RETIRE] Locked Age/DOB & set career longevity trait on #{}.",
+            pid_nr.0
+        ));
+    });
+    row1.append(&nr_btn);
+    panel.append(&row1);
+
+    // Row 2: Country / Nationality & Club
+    let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row2.append(&gtk::Label::new(Some("COUNTRY")));
+    if let Some(FieldValue::String(nat)) = player.field("nationality") {
+        let nat_entry = gtk::Entry::new();
+        nat_entry.set_text(nat);
+        nat_entry.set_width_chars(16);
+        let nat_btn = gtk::Button::with_label("SET");
+        let st_n = state.clone();
+        let pid_n = player.id;
+        let old_n = FieldValue::String(nat.clone());
+        let ne_cb = nat_entry.clone();
+        nat_btn.connect_clicked(move |_| {
+            let new_n = FieldValue::String(ne_cb.text().trim().to_owned());
+            if new_n == old_n {
+                return;
+            }
+            let mut tx = BTreeMap::new();
+            tx.insert(
+                pid_n,
+                (
+                    [(FieldPath::from("nationality"), old_n.clone())].into(),
+                    [(FieldPath::from("nationality"), new_n)].into(),
+                ),
+            );
+            let _ = st_n.commit_batch("Edit Country", &tx);
+        });
+        row2.append(&nat_entry);
+        row2.append(&nat_btn);
+    } else {
+        let ro = gtk::Label::new(Some("Unmapped in live FM26 (safe R/O)"));
+        ro.add_css_class("retro-dim");
+        row2.append(&ro);
+    }
+
+    row2.append(&gtk::Label::new(Some("CLUB")));
+    if let Some(old_cid) = player.fields.get(&FieldPath::from("club_id")).cloned() {
+        let clubs = state.backend().list_entities(EntityKind::Club).unwrap_or_default();
+        let combo = gtk::ComboBoxText::new();
+        for c in clubs.iter().take(150) {
+            combo.append(Some(&c.id.0.to_string()), &format!("{} (#{})", c.name, c.id.0));
+        }
+        if let Some(cid) = old_cid.as_f64() {
+            combo.set_active_id(Some(&format!("{cid:.0}")));
+        }
+        let move_btn = gtk::Button::with_label("MOVE");
+        move_btn.add_css_class("retro-accent");
+        let st_c = state.clone();
+        let pid_c = player.id;
+        let cb_clone = combo.clone();
+        move_btn.connect_clicked(move |_| {
+            let Some(id_str) = cb_clone.active_id() else { return };
+            let Ok(target_cid) = id_str.parse::<i32>() else { return };
+            let mut tx = BTreeMap::new();
+            tx.insert(
+                pid_c,
+                (
+                    [(FieldPath::from("club_id"), old_cid.clone())].into(),
+                    [(FieldPath::from("club_id"), FieldValue::I32(target_cid))].into(),
+                ),
+            );
+            let _ = st_c.commit_batch(format!("Move player to club #{target_cid}"), &tx);
+        });
+        row2.append(&combo);
+        row2.append(&move_btn);
+    } else {
+        let cname = match player.field("club_name") {
+            Some(FieldValue::String(s)) if !s.is_empty() => s.as_str(),
+            _ => "Free Agent / Unknown",
+        };
+        let lbl = gtk::Label::new(Some(&format!("{cname} (read-only in live FM26 to protect squad vectors)")));
+        lbl.add_css_class("retro-dim");
+        row2.append(&lbl);
+    }
+    panel.append(&row2);
+
+    panel
 }
 
 fn build_editable_attr_row(player: &Entity, path_str: &str, state: &AppState, color_badge: bool) -> gtk::Box {

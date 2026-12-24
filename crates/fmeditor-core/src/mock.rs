@@ -45,7 +45,12 @@ impl MockFm26Backend {
             let base = 7 + (i % 11) as u8;
             let mut values = vec![
                 ("club_id".to_owned(), FieldValue::I32(*club_id as i32)),
+                ("club_name".to_owned(), FieldValue::String(club_name.clone())),
                 ("age".to_owned(), FieldValue::U8(age)),
+                ("dob.year".to_owned(), FieldValue::I32(2026 - i32::from(age))),
+                ("dob.day".to_owned(), FieldValue::I32(1 + ((i * 19) % 365) as i32)),
+                ("height".to_owned(), FieldValue::I32(168 + (i % 30) as i32)),
+                ("traits_mask".to_owned(), FieldValue::U64(0)),
                 ("attributes.ca".to_owned(), FieldValue::U8(70 + (i % 90) as u8)),
                 ("attributes.pa".to_owned(), FieldValue::U8(90 + (i % 110) as u8)),
                 ("attributes.rca".to_owned(), FieldValue::U8(65 + (i % 90) as u8)),

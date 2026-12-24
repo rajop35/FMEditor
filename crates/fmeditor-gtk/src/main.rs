@@ -149,9 +149,50 @@ impl AppState {
         if transaction.is_empty() {
             return Ok(0);
         }
+        let backend = self.backend();
+        let mut enriched = transaction.clone();
+        // Auto-sync CA/PA when 1-20 attributes change, and sync DOB year when Age changes.
+        for (entity_id, (before, after)) in &mut enriched {
+            if let Ok(entity) = backend.get_entity(*entity_id) {
+                for (path, new_val) in fmeditor_core::model::recompute_ca_pa(&entity, after) {
+                    if let Some(old_val) = entity.fields.get(&path) {
+                        before.entry(path.clone()).or_insert_with(|| old_val.clone());
+                        after.insert(path, new_val);
+                    }
+                }
+                let age_path = FieldPath::from("age");
+                let dob_year_path = FieldPath::from("dob.year");
+                if let Some(new_age) = after.get(&age_path).and_then(FieldValue::as_f64) {
+                    if !after.contains_key(&dob_year_path) {
+                        if let Some(old_yr) = entity.fields.get(&dob_year_path) {
+                            let target_yr = (2026.0 - new_age.round().clamp(14.0, 60.0)).clamp(1950.0, 2015.0);
+                            if let Some(new_yr) = old_yr.with_numeric(target_yr) {
+                                if &new_yr != old_yr {
+                                    before.entry(dob_year_path.clone()).or_insert_with(|| old_yr.clone());
+                                    after.insert(dob_year_path, new_yr);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(new_yr) = after.get(&dob_year_path).and_then(FieldValue::as_f64) {
+                    if !after.contains_key(&age_path) {
+                        if let Some(old_age) = entity.fields.get(&age_path) {
+                            let target_age = (2026.0 - new_yr.round()).clamp(14.0, 60.0);
+                            if let Some(new_age) = old_age.with_numeric(target_age) {
+                                if &new_age != old_age {
+                                    before.entry(age_path.clone()).or_insert_with(|| old_age.clone());
+                                    after.insert(age_path, new_age);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let label = label.into();
         let mut changes = Vec::new();
-        for (entity_id, (before, after)) in transaction {
+        for (entity_id, (before, after)) in &enriched {
             for (field, old) in before {
                 if let Some(new) = after.get(field) {
                     if old != new {
@@ -168,11 +209,11 @@ impl AppState {
         if changes.is_empty() {
             return Ok(0);
         }
-        self.backend()
-            .apply_batch(transaction)
+        backend
+            .apply_batch(&enriched)
             .map_err(|e| e.to_string())?;
         let count = changes.len();
-        let freeze_changed = self.sync_freezes(transaction);
+        let freeze_changed = self.sync_freezes(&enriched);
         self.journal.borrow_mut().push(JournalBatch::new(label.clone(), changes));
         let mut warnings = Vec::new();
         if let Some(warning) = self.persist_journal_safe() {
