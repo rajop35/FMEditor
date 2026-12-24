@@ -624,10 +624,22 @@ fn build_ui(app: &adw::Application) {
     let statusbar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     statusbar.add_css_class("retro-statusbar");
     statusbar.append(&status_label);
+    let ram_pill = gtk::Label::new(Some(&format_ram_usage()));
+    ram_pill.add_css_class("chip");
+    ram_pill.add_css_class("chip-gold");
+    ram_pill.set_tooltip_text(Some("Live resident RAM (VmRSS) used by FMEditor from /proc/self/statm"));
+    ram_pill.set_halign(gtk::Align::End);
+    ram_pill.set_hexpand(true);
     let hint = gtk::Label::new(Some("CTRL+Z UNDO  •  CTRL+SHIFT+Z REDO"));
     hint.set_halign(gtk::Align::End);
-    hint.set_hexpand(true);
+    statusbar.append(&ram_pill);
     statusbar.append(&hint);
+
+    let ram_pill_timer = ram_pill.clone();
+    glib::timeout_add_seconds_local(2, move || {
+        ram_pill_timer.set_text(&format_ram_usage());
+        glib::ControlFlow::Continue
+    });
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.append(&header);
@@ -635,4 +647,13 @@ fn build_ui(app: &adw::Application) {
     root.append(&statusbar);
     window.set_content(Some(&root));
     window.present();
+}
+
+fn format_ram_usage() -> String {
+    let rss_pages = std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .unwrap_or(0);
+    let mb = (rss_pages * 4096) as f64 / (1024.0 * 1024.0);
+    format!("RAM {mb:.1} MB")
 }

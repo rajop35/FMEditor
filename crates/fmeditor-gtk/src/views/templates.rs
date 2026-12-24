@@ -918,6 +918,11 @@ fn template_card(
         top.append(&del_btn);
     }
 
+    let is_person = matches!(tpl.kind, EntityKind::Player | EntityKind::Staff);
+    if is_person {
+        top.append(&chip("❄ AUTO-FREEZE", "chip-loan"));
+    }
+
     let apply_btn = gtk::Button::with_label(&lock_label);
     if allowed {
         apply_btn.add_css_class("retro-accent");
@@ -934,7 +939,6 @@ fn template_card(
     desc.set_wrap(true);
     card.append(&desc);
 
-    card.append(&section_label(&format!("{} Rule(s)", tpl.rules.len())));
     let rules_text = tpl
         .rules
         .iter()
@@ -960,7 +964,13 @@ fn template_card(
     rules_lbl.add_css_class("retro-mono");
     rules_lbl.set_xalign(0.0);
     rules_lbl.set_wrap(true);
-    card.append(&rules_lbl);
+    rules_lbl.set_margin_top(6);
+    rules_lbl.set_margin_start(8);
+
+    let expander = gtk::Expander::new(Some(&format!("{} Rule(s) — click to expand", tpl.rules.len())));
+    expander.set_expanded(false);
+    expander.set_child(Some(&rules_lbl));
+    card.append(&expander);
 
     apply_btn.connect_clicked(move |_| {
         let all = match state.backend().list_entities(tpl.kind) {
@@ -1004,15 +1014,50 @@ fn template_card(
         let status_ok = status.clone();
         let tpl_name = tpl.name.clone();
         let target_count = entities.len();
+        let auto_freeze = matches!(tpl.kind, EntityKind::Player | EntityKind::Staff);
+        let freeze_ids: Vec<EntityId> = entities.iter().map(|e| e.id).collect();
         let parent = state.window.borrow().clone();
         show_diff_dialog(
             parent.as_ref(),
             &format!("Template: {} ({target_count} target(s) from {source_desc})", tpl.name),
             &preview,
             Rc::new(move || match st_ok.commit_batch(format!("Template: {tpl_name}"), &tx) {
-                Ok(n) => status_ok.set_text(&format!(
-                    "[APPLIED] Template '{tpl_name}' updated {n} field(s) across {target_count} target(s)."
-                )),
+                Ok(n) => {
+                    let mut frozen_count = 0usize;
+                    if auto_freeze {
+                        let backend = st_ok.backend();
+                        let mut mgr = st_ok.freezes.borrow_mut();
+                        for eid in &freeze_ids {
+                            if let Ok(fresh) = backend.get_entity(*eid) {
+                                for (path, val) in &fresh.fields {
+                                    if path.0.starts_with("attributes.") {
+                                        mgr.add(fmeditor_core::freeze::FreezeRule {
+                                            entity_id: *eid,
+                                            field: path.clone(),
+                                            value: val.clone(),
+                                        });
+                                        frozen_count += 1;
+                                    }
+                                }
+                            }
+                        }
+                        drop(mgr);
+                        let _ = st_ok.persist_freezes_safe();
+                        st_ok.notify_kind(
+                            crate::ChangeKind::Freezes,
+                            &format!(
+                                "[APPLIED + FROZEN] '{tpl_name}' updated {n} field(s) & froze {frozen_count} attribute(s) across {target_count} target(s)."
+                            ),
+                        );
+                        status_ok.set_text(&format!(
+                            "[APPLIED + FROZEN] '{tpl_name}' updated {n} field(s) & froze {frozen_count} attribute(s) across {target_count} target(s)."
+                        ));
+                    } else {
+                        status_ok.set_text(&format!(
+                            "[APPLIED] Template '{tpl_name}' updated {n} field(s) across {target_count} target(s)."
+                        ));
+                    }
+                }
                 Err(err) => status_ok.set_text(&format!("[REJECTED] {err}")),
             }),
         );

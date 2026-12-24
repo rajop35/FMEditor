@@ -54,7 +54,7 @@ pub fn navigation_list(stack: &gtk::Stack) -> gtk::Widget {
     sidebar.set_vexpand(true);
     wrapper.append(&sidebar);
 
-    let footer = gtk::Label::new(Some("BUILD v1.4\nLINUX / WAYLAND\nFM26 • NO SQLITE"));
+    let footer = gtk::Label::new(Some("BUILD v1.42\nLINUX / WAYLAND\nFM26 • NO SQLITE"));
     footer.add_css_class("retro-subtitle");
     footer.set_xalign(0.0);
     footer.set_margin_start(8);
