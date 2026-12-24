@@ -257,6 +257,7 @@ mod tests {
         for source in [
             include_str!("../../../templates/player/goat.toml"),
             include_str!("../../../templates/player/maldini.toml"),
+            include_str!("../../../templates/player/middleclass.toml"),
             include_str!("../../../templates/player/wonderkid_booster.toml"),
             include_str!("../../../templates/player/elite_striker.toml"),
             include_str!("../../../templates/player/match_ready_heal.toml"),

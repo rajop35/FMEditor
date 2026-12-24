@@ -66,6 +66,38 @@ const POSITION_FIELDS: &[&str] = &[
     "position.attacking_midfield_right", "position.striker",
 ];
 
+fn best_position_code(player: &Entity) -> Option<&'static str> {
+    const MAP: &[(&str, &str)] = &[
+        ("position.goalkeeper", "GK"),
+        ("position.centre_back", "CB"),
+        ("position.left_back", "LB"),
+        ("position.right_back", "RB"),
+        ("position.wing_back_left", "LWB"),
+        ("position.wing_back_right", "RWB"),
+        ("position.defensive_midfield", "DM"),
+        ("position.central_midfield", "CM"),
+        ("position.left_midfield", "LM"),
+        ("position.right_midfield", "RM"),
+        ("position.attacking_midfield_centre", "CAM"),
+        ("position.attacking_midfield_left", "LW"),
+        ("position.attacking_midfield_right", "RW"),
+        ("position.striker", "ST"),
+    ];
+    let mut best: Option<(&'static str, f64)> = None;
+    for &(field, code) in MAP {
+        let Some(score) = player.field(field).and_then(FieldValue::as_f64) else {
+            continue;
+        };
+        if score <= 0.0 {
+            continue;
+        }
+        if best.map_or(true, |(_, b)| score > b) {
+            best = Some((code, score));
+        }
+    }
+    best.map(|(code, _)| code)
+}
+
 pub fn build(page: &gtk::Box, state: &AppState) {
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let search = gtk::SearchEntry::new();
@@ -257,7 +289,12 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     Some(FieldValue::String(s)) => s.as_str(),
                     _ => "—",
                 };
-                let meta = gtk::Label::new(Some(&format!("AGE {age:.0}  •  {nat_disp}")));
+                let meta_text = if let Some(pos) = best_position_code(player) {
+                    format!("AGE {age:.0}  •  {pos}  •  {nat_disp}")
+                } else {
+                    format!("AGE {age:.0}  •  {nat_disp}")
+                };
+                let meta = gtk::Label::new(Some(&meta_text));
                 meta.add_css_class("retro-subtitle");
                 meta.set_xalign(0.0);
                 left.append(&name);

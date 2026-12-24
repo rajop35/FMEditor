@@ -20,7 +20,7 @@ pub fn export_csv(path: &Path, entities: &[Entity]) -> anyhow::Result<()> {
             keys.insert(key.0.clone());
         }
     }
-    let ordered_keys: Vec<String> = keys.into_iter().collect();
+    let ordered_keys: Vec<String> = keys.into_iter().map(|k| k.into_owned()).collect();
 
     let mut writer = csv::Writer::from_path(path)?;
     let mut header = vec!["id".to_owned(), "kind".to_owned(), "name".to_owned()];

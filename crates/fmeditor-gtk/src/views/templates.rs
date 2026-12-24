@@ -572,6 +572,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             for (tag, source) in [
                 ("BUNDLED", include_str!("../../../../templates/player/goat.toml")),
                 ("BUNDLED", include_str!("../../../../templates/player/maldini.toml")),
+                ("BUNDLED", include_str!("../../../../templates/player/middleclass.toml")),
                 ("BUNDLED", include_str!("../../../../templates/player/wonderkid_booster.toml")),
                 ("BUNDLED", include_str!("../../../../templates/player/elite_striker.toml")),
                 ("BUNDLED", include_str!("../../../../templates/player/match_ready_heal.toml")),

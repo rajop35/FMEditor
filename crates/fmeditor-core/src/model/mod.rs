@@ -32,6 +32,6 @@ pub struct Entity {
 
 impl Entity {
     pub fn field(&self, path: &str) -> Option<&FieldValue> {
-        self.fields.get(&FieldPath(path.to_owned()))
+        self.fields.get(path)
     }
 }

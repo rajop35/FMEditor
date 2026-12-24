@@ -513,14 +513,14 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         let id = EntityId(TAG_PLAYER | (idx as u32));
         let mut fields = BTreeMap::new();
         let mut fmap = BTreeMap::new();
-        fields.insert(FieldPath::from("uid"), FieldValue::I64(i64::from(slice_u32(&buf, 0x294))));
+        fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(slice_u32(&buf, 0x294))));
         if !club_name.is_empty() {
-            fields.insert(FieldPath::from("club_name"), FieldValue::String(club_name));
+            fields.insert(FieldPath::from_static("club_name"), FieldValue::String(club_name));
         }
         let dob_year = slice_u16(&buf, 0x0312);
         if (1950..=2020).contains(&dob_year) {
             let age = (2026u16.saturating_sub(dob_year)).min(60) as u8;
-            fields.insert(FieldPath::from("age"), FieldValue::U8(age));
+            fields.insert(FieldPath::from_static("age"), FieldValue::U8(age));
         }
 
         for &(key, off, enc) in PLAYER_ATTR_OFFSETS {
@@ -536,8 +536,8 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             };
             if let Some(s) = slice {
                 if let Some(val) = la.decode(s) {
-                    fields.insert(FieldPath::from(key), val);
-                    fmap.insert(FieldPath::from(key), la);
+                    fields.insert(FieldPath::from_static(key), val);
+                    fmap.insert(FieldPath::from_static(key), la);
                 }
             }
         }
@@ -583,8 +583,8 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         let id = EntityId(TAG_STAFF | (idx as u32));
         let mut fields = BTreeMap::new();
         let mut fmap = BTreeMap::new();
-        fields.insert(FieldPath::from("role"), FieldValue::String("Staff".into()));
-        fields.insert(FieldPath::from("uid"), FieldValue::I64(i64::from(slice_u32(&buf, 0x10C))));
+        fields.insert(FieldPath::from_static("role"), FieldValue::String("Staff".into()));
+        fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(slice_u32(&buf, 0x10C))));
         for &(key, off, enc) in STAFF_ATTR_OFFSETS {
             let la = LiveAddr {
                 address: ptr + off as u64,
@@ -598,8 +598,8 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             };
             if let Some(s) = slice {
                 if let Some(val) = la.decode(s) {
-                    fields.insert(FieldPath::from(key), val);
-                    fmap.insert(FieldPath::from(key), la);
+                    fields.insert(FieldPath::from_static(key), val);
+                    fmap.insert(FieldPath::from_static(key), la);
                 }
             }
         }

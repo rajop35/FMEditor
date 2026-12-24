@@ -117,7 +117,7 @@ impl MockFm26Backend {
 }
 
 fn fields<K: Into<String>>(items: impl IntoIterator<Item = (K, FieldValue)>) -> BTreeMap<FieldPath, FieldValue> {
-    items.into_iter().map(|(k, v)| (FieldPath(k.into()), v)).collect()
+    items.into_iter().map(|(k, v)| (FieldPath::from(k.into()), v)).collect()
 }
 
 fn count_kind(entities: &BTreeMap<EntityId, Entity>, kind: EntityKind) -> usize {

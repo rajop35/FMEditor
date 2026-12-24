@@ -1,13 +1,67 @@
 use super::{Entity, EntityKind};
 use serde::{Deserialize, Serialize};
-use std::{fmt, str::FromStr};
+use std::{
+    borrow::{Borrow, Cow},
+    collections::HashSet,
+    fmt,
+    str::FromStr,
+    sync::{OnceLock, RwLock},
+};
+
+/// Returns a globally interned `'static` string slice for a field path.
+/// FMEditor only has ~120 unique field paths across all entities, so interning
+/// them once eliminates millions of duplicate heap `String` allocations.
+pub fn intern_field_name(value: &str) -> &'static str {
+    static INTERNER: OnceLock<RwLock<HashSet<&'static str>>> = OnceLock::new();
+    let lock = INTERNER.get_or_init(|| RwLock::new(HashSet::with_capacity(256)));
+    if let Ok(guard) = lock.read() {
+        if let Some(&existing) = guard.get(value) {
+            return existing;
+        }
+    }
+    let leaked: &'static str = Box::leak(value.to_owned().into_boxed_str());
+    if let Ok(mut guard) = lock.write() {
+        if let Some(&existing) = guard.get(value) {
+            return existing;
+        }
+        guard.insert(leaked);
+    }
+    leaked
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct FieldPath(pub String);
+pub struct FieldPath(pub Cow<'static, str>);
+
+impl FieldPath {
+    #[inline]
+    pub const fn from_static(value: &'static str) -> Self {
+        Self(Cow::Borrowed(value))
+    }
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        self.0.as_ref()
+    }
+}
+
+impl Borrow<str> for FieldPath {
+    #[inline]
+    fn borrow(&self) -> &str {
+        self.0.as_ref()
+    }
+}
 
 impl From<&str> for FieldPath {
+    #[inline]
     fn from(value: &str) -> Self {
-        Self(value.to_owned())
+        Self(Cow::Borrowed(intern_field_name(value)))
+    }
+}
+
+impl From<String> for FieldPath {
+    #[inline]
+    fn from(value: String) -> Self {
+        Self(Cow::Borrowed(intern_field_name(&value)))
     }
 }
 
@@ -96,7 +150,7 @@ impl FieldValue {
 }
 
 pub fn numeric_bounds(path: &FieldPath) -> Option<(f64, f64)> {
-    let path = path.0.as_str();
+    let path = path.as_str();
     if matches!(path, "attributes.ca" | "attributes.pa" | "attributes.rca") {
         Some((1.0, 200.0))
     } else if path == "reputation" {
@@ -127,12 +181,12 @@ pub fn attr_20_fields(entity: &Entity, include_positions: bool) -> Vec<(FieldPat
         .fields
         .iter()
         .filter(|(path, _)| {
-            let path = path.0.as_str();
+            let path = path.as_str();
             let attribute = path.starts_with("attributes.");
             let position_or_foot = include_positions
                 && (path.starts_with("position.") || path.starts_with("footedness."));
             (attribute || position_or_foot)
-                && numeric_bounds(&FieldPath(path.to_owned())) == Some((1.0, 20.0))
+                && numeric_bounds(&FieldPath::from(path)) == Some((1.0, 20.0))
         })
         .map(|(path, value)| (path.clone(), value.clone()))
         .collect()
@@ -142,7 +196,7 @@ pub fn field_catalog(kind: EntityKind) -> Vec<FieldMetadata> {
     let mut fields = Vec::new();
     let mut add = |path: &str, category: &str, min: Option<f64>, max: Option<f64>, unit: Option<&str>| {
         fields.push(FieldMetadata {
-            path: FieldPath(path.to_owned()),
+            path: FieldPath::from(path),
             label: path.rsplit('.').next().unwrap_or(path).replace('_', " "),
             category: category.to_owned(),
             min,
@@ -203,7 +257,7 @@ impl FromStr for FieldPath {
         if value.is_empty() || value.split('.').any(str::is_empty) {
             Err("field paths must contain non-empty dot-separated components")
         } else {
-            Ok(Self(value.to_owned()))
+            Ok(Self::from(value))
         }
 
     }
@@ -223,7 +277,7 @@ pub fn recompute_ca_pa(
 
     let touched_attr_20 = updated.keys().any(|p| {
         p.0.starts_with("attributes.")
-            && !matches!(p.0.as_str(), "attributes.ca" | "attributes.pa" | "attributes.rca")
+            && !matches!(p.as_str(), "attributes.ca" | "attributes.pa" | "attributes.rca")
             && numeric_bounds(p) == Some((1.0, 20.0))
     });
     let explicit_ca = updated.contains_key(&ca_path);
@@ -250,7 +304,7 @@ pub fn recompute_ca_pa(
             if !path.0.starts_with("attributes.") {
                 continue;
             }
-            if matches!(path.0.as_str(), "attributes.ca" | "attributes.pa" | "attributes.rca") {
+            if matches!(path.as_str(), "attributes.ca" | "attributes.pa" | "attributes.rca") {
                 continue;
             }
             if numeric_bounds(path) != Some((1.0, 20.0)) {
