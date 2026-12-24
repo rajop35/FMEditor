@@ -1,0 +1,14 @@
+name = "World Class Coach"
+kind = "staff"
+description = "Set coaching and tactical qualities to elite levels."
+variables = []
+
+[[rules]]
+field = "attributes.coaching"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.tactical"
+mode = "floor"
+value = { type = "u8", value = 18 }

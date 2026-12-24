@@ -1,0 +1,14 @@
+name = "Elite Striker"
+kind = "player"
+description = "A striker profile for demo/template workflow testing."
+variables = ["amount"]
+
+[[rules]]
+field = "attributes.technical.finishing"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "position.striker"
+mode = "floor"
+value = { type = "u8", value = 18 }

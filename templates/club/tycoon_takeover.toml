@@ -1,0 +1,14 @@
+name = "Tycoon Takeover"
+kind = "club"
+description = "Demo club financial uplift template."
+variables = ["amount"]
+
+[[rules]]
+field = "finances.balance"
+mode = "delta"
+value = { type = "i64", value = 50000000 }
+
+[[rules]]
+field = "finances.transfer_budget"
+mode = "floor"
+value = { type = "i64", value = 25000000 }

@@ -1,0 +1,36 @@
+# Unverified schema only. No addresses or offsets are supplied.
+name = "FM26 community profile template"
+game = "Football Manager 26"
+module = "game_plugin.dll"
+status = "unverified"
+version = ""
+timestamp = 0
+size_of_image = 0
+
+# Each witness must identify an independently verified value and exact type.
+# Live writes stay disabled until a matching profile passes every witness.
+[[witnesses]]
+name = "profile-specific witness"
+rva = 0
+type = "u32"
+width = 4
+expected = 0
+
+# Signature patterns use hexadecimal bytes and ?? wildcards.
+[[signatures]]
+name = "profile-specific signature"
+pattern = "48 8B ?? ?? ?? ?? ??"
+section = ".text"
+
+# Table definitions describe schema, not guessed offsets.
+[tables.players]
+id = "profile-specific"
+fields = ["attributes.ca", "attributes.pa", "condition.morale"]
+
+[tables.staff]
+id = "profile-specific"
+fields = ["attributes.coaching", "contract.years_remaining"]
+
+[tables.clubs]
+id = "profile-specific"
+fields = ["reputation", "finances.balance"]

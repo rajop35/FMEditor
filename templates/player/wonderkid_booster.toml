@@ -1,0 +1,19 @@
+name = "Wonderkid Booster"
+kind = "player"
+description = "Raises young-player attributes without inventing memory addresses."
+variables = ["amount"]
+
+[[rules]]
+field = "attributes.ca"
+mode = "delta"
+value = { type = "u8", value = 2 }
+
+[[rules]]
+field = "attributes.pa"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.technical.finishing"
+mode = "delta"
+value = { type = "u8", value = 2 }

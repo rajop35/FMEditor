@@ -1,0 +1,14 @@
+name = "Youth Academy Max"
+kind = "club"
+description = "Raise youth and training facilities in the selected club."
+variables = []
+
+[[rules]]
+field = "facilities.youth"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "facilities.training"
+mode = "floor"
+value = { type = "u8", value = 20 }

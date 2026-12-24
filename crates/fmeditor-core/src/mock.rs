@@ -1,0 +1,191 @@
+use crate::{
+    backend::{AttachmentInfo, BackendError, BackendMode, Diagnostic, GameBackend},
+    model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
+};
+use std::{collections::BTreeMap, sync::RwLock};
+
+pub struct MockFm26Backend {
+    entities: RwLock<BTreeMap<EntityId, Entity>>,
+}
+
+impl Default for MockFm26Backend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MockFm26Backend {
+    pub fn new() -> Self {
+        let mut entities = BTreeMap::new();
+        let clubs: Vec<_> = (0..12).map(|i| (100 + i, format!("Demo Club {:02}", i + 1))).collect();
+        for (id, name) in &clubs {
+            entities.insert(EntityId(*id), Entity {
+                id: EntityId(*id), kind: EntityKind::Club, name: name.clone(),
+                fields: fields([("reputation", FieldValue::I32(6_000 + (*id % 3_500) as i32)),
+                    ("finances.balance", FieldValue::I64(25_000_000 + i64::from(*id) * 100_000)),
+                    ("finances.transfer_budget", FieldValue::I64(5_000_000)),
+                    ("finances.wage_budget", FieldValue::I64(1_000_000)),
+                    ("finances.ffp_limit", FieldValue::I64(90_000_000)),
+                    ("finances.ffp_spend", FieldValue::I64(54_000_000)),
+                    ("finances.sugar_daddy", FieldValue::Bool(*id % 4 == 0)),
+                    ("facilities.youth", FieldValue::U8(12)),
+                    ("facilities.training", FieldValue::U8(14)),
+                    ("facilities.medical", FieldValue::U8(13)),
+                    ("facilities.recruitment", FieldValue::U8(12)),
+                    ("stadium.capacity", FieldValue::I32(42_000)),
+                    ("kits.home", FieldValue::Rgb { r: 190, g: 25, b: 40 }),
+                    ("kits.away", FieldValue::Rgb { r: 235, g: 235, b: 235 }),
+                    ("kits.third", FieldValue::Rgb { r: 25, g: 60, b: 120 })]),
+            });
+        }
+        for i in 0..180u32 {
+            let id = EntityId(1_000 + i);
+            let (club_id, club_name) = &clubs[i as usize % clubs.len()];
+            let age = 17 + (i % 19) as u8;
+            let base = 7 + (i % 11) as u8;
+            let mut values = vec![
+                ("club_id".to_owned(), FieldValue::I32(*club_id as i32)),
+                ("age".to_owned(), FieldValue::U8(age)),
+                ("attributes.ca".to_owned(), FieldValue::U8(70 + (i % 90) as u8)),
+                ("attributes.pa".to_owned(), FieldValue::U8(90 + (i % 110) as u8)),
+                ("attributes.rca".to_owned(), FieldValue::U8(65 + (i % 90) as u8)),
+                ("condition.morale".to_owned(), FieldValue::U8(if i % 17 == 0 { 14 } else { 65 })),
+                ("condition.fitness".to_owned(), FieldValue::U8(if i % 23 == 0 { 58 } else { 91 })),
+                ("condition.sharpness".to_owned(), FieldValue::U8(60 + (i % 40) as u8)),
+                ("contract.years_remaining".to_owned(), FieldValue::U8(1 + (i % 5) as u8)),
+                ("contract.wage".to_owned(), FieldValue::I64(5_000 + i64::from(i) * 100)),
+                ("status.injured".to_owned(), FieldValue::Bool(i % 29 == 0)),
+                ("status.banned".to_owned(), FieldValue::Bool(i % 37 == 0)),
+                ("status.unhappy".to_owned(), FieldValue::Bool(i % 17 == 0)),
+                ("status.on_loan".to_owned(), FieldValue::Bool(i % 13 == 0)),
+                ("injury.days_remaining".to_owned(), FieldValue::U8(if i % 29 == 0 { 42 } else { 0 })),
+                ("ban.matches_remaining".to_owned(), FieldValue::U8(if i % 37 == 0 { 2 } else { 0 })),
+                ("footedness.left".to_owned(), FieldValue::U8(7 + (i % 14) as u8)),
+                ("footedness.right".to_owned(), FieldValue::U8(7 + ((i + 5) % 14) as u8)),
+                ("traits".to_owned(), FieldValue::String(if i % 5 == 0 { "Tries Long Range Passes".into() } else { String::new() })),
+                ("nationality".to_owned(), FieldValue::String(["England", "Spain", "Brazil", "Germany", "France"][(i as usize) % 5].into())),
+            ];
+            let ability = 1 + (base % 19);
+            for (category, names) in [
+                ("technical", &["corners", "crossing", "dribbling", "finishing", "first_touch", "free_kicks", "heading", "long_shots", "long_throws", "marking", "passing", "penalty_taking", "tackling", "technique", "versatility"][..]),
+                ("mental", &["aggression", "anticipation", "bravery", "composure", "concentration", "decisions", "determination", "flair", "leadership", "off_the_ball", "positioning", "teamwork", "vision", "work_rate"][..]),
+                ("physical", &["acceleration", "agility", "balance", "jumping_reach", "natural_fitness", "pace", "stamina", "strength"][..]),
+                ("goalkeeping", &["aerial_reach", "command_of_area", "communication", "eccentricity", "handling", "kicking", "one_on_ones", "punching", "reflexes", "rushing_out", "throwing"][..]),
+                ("hidden", &["adaptability", "ambition", "controversy", "loyalty", "pressure", "professionalism", "sportsmanship", "temperament"][..]),
+            ] {
+                for name in names {
+                    let value = if category == "goalkeeping" && i % 11 != 0 { 1 } else { (ability + u8::from(name.len() % 3 == 0)).min(20) };
+                    values.push((format!("attributes.{category}.{name}"), FieldValue::U8(value)));
+                }
+            }
+            for (position, threshold) in ["goalkeeper", "left_back", "centre_back", "right_back", "wing_back_left", "wing_back_right", "defensive_midfield", "left_midfield", "central_midfield", "right_midfield", "attacking_midfield_left", "attacking_midfield_centre", "attacking_midfield_right", "striker"].iter().enumerate() {
+                let familiarity = if (i as usize + position) % 7 == 0 { 17 } else { 2 };
+                values.push((format!("position.{threshold}"), FieldValue::U8(familiarity)));
+            }
+            entities.insert(id, Entity { id, kind: EntityKind::Player, name: format!("Demo Player {:03} ({club_name})", i + 1), fields: fields(values) });
+        }
+        for i in 0..45u32 {
+            let id = EntityId(2_000 + i);
+            let club_id = clubs[i as usize % clubs.len()].0;
+            entities.insert(id, Entity { id, kind: EntityKind::Staff, name: format!("Demo Staff {:02}", i + 1), fields: fields([
+                ("club_id", FieldValue::I32(club_id as i32)),
+                ("attributes.coaching", FieldValue::U8(8 + (i % 13) as u8)),
+                ("attributes.tactical", FieldValue::U8(8 + ((i + 2) % 13) as u8)),
+                ("attributes.working_with_youngsters", FieldValue::U8(8 + ((i + 3) % 13) as u8)),
+                ("attributes.judging_ability", FieldValue::U8(8 + ((i + 4) % 13) as u8)),
+                ("attributes.judging_potential", FieldValue::U8(8 + ((i + 5) % 13) as u8)),
+                ("attributes.man_management", FieldValue::U8(8 + ((i + 6) % 13) as u8)),
+                ("attributes.motivating", FieldValue::U8(8 + ((i + 7) % 13) as u8)),
+                ("attributes.discipline", FieldValue::U8(8 + ((i + 8) % 13) as u8)),
+                ("attributes.adaptability", FieldValue::U8(8 + ((i + 9) % 13) as u8)),
+                ("role", FieldValue::String(if i % 3 == 0 { "Manager" } else if i % 3 == 1 { "Coach" } else { "Scout" }.into())),
+                ("contract.years_remaining", FieldValue::U8(1 + (i % 4) as u8)),
+            ]) });
+        }
+        Self { entities: RwLock::new(entities) }
+    }
+
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let entities = self.entities.read().expect("mock lock poisoned");
+        (count_kind(&entities, EntityKind::Club), count_kind(&entities, EntityKind::Player), count_kind(&entities, EntityKind::Staff))
+    }
+}
+
+fn fields<K: Into<String>>(items: impl IntoIterator<Item = (K, FieldValue)>) -> BTreeMap<FieldPath, FieldValue> {
+    items.into_iter().map(|(k, v)| (FieldPath(k.into()), v)).collect()
+}
+
+fn count_kind(entities: &BTreeMap<EntityId, Entity>, kind: EntityKind) -> usize {
+    entities.values().filter(|entity| entity.kind == kind).count()
+}
+
+impl GameBackend for MockFm26Backend {
+    fn mode(&self) -> BackendMode { BackendMode::Demo }
+    fn attachment(&self) -> Option<AttachmentInfo> { None }
+    fn diagnostics(&self) -> Vec<Diagnostic> { vec![Diagnostic { severity: "info".into(), message: "Deterministic FM26 demo data is active; no game process is attached.".into(), remediation: None }] }
+    fn list_entities(&self, kind: EntityKind) -> Result<Vec<Entity>, BackendError> {
+        Ok(self.entities.read().map_err(|e| BackendError::Other(e.to_string()))?.values().filter(|e| e.kind == kind).cloned().collect())
+    }
+    fn get_entity(&self, id: EntityId) -> Result<Entity, BackendError> {
+        self.entities.read().map_err(|e| BackendError::Other(e.to_string()))?.get(&id).cloned().ok_or(BackendError::NotFound(id))
+    }
+    fn read_fields(&self, id: EntityId, requested: &[FieldPath]) -> Result<BTreeMap<FieldPath, FieldValue>, BackendError> {
+        let entity = self.get_entity(id)?;
+        requested.iter().map(|path| entity.fields.get(path).cloned().map(|value| (path.clone(), value)).ok_or_else(|| BackendError::FieldNotFound(path.clone()))).collect()
+    }
+    fn apply_changes(&self, id: EntityId, expected: &BTreeMap<FieldPath, FieldValue>, changes: &BTreeMap<FieldPath, FieldValue>) -> Result<(), BackendError> {
+        self.apply_batch(&[(id, (expected.clone(), changes.clone()))].into())
+    }
+    fn apply_batch(&self, changes: &BTreeMap<EntityId, (BTreeMap<FieldPath, FieldValue>, BTreeMap<FieldPath, FieldValue>)>) -> Result<(), BackendError> {
+        let mut entities = self.entities.write().map_err(|e| BackendError::Other(e.to_string()))?;
+        for (id, (expected, updated)) in changes {
+            let entity = entities.get(id).ok_or(BackendError::NotFound(*id))?;
+            for (path, expected_value) in expected {
+                if entity.fields.get(path) != Some(expected_value) { return Err(BackendError::VerificationFailed(path.clone())); }
+            }
+            for path in updated.keys() {
+                if !entity.fields.contains_key(path) { return Err(BackendError::FieldNotFound(path.clone())); }
+            }
+        }
+        for (id, (_, updated)) in changes {
+            let entity = entities.get_mut(id).ok_or(BackendError::NotFound(*id))?;
+            for (path, value) in updated { entity.fields.insert(path.clone(), value.clone()); }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn deterministic_seed_counts_and_atomic_verification() {
+        let backend = MockFm26Backend::new();
+        assert_eq!(backend.counts(), (12, 180, 45));
+        assert!(backend.get_entity(EntityId(1_000)).unwrap().fields.len() > 50);
+        let id = EntityId(1_000);
+        let path = FieldPath::from("attributes.ca");
+        let original = backend.read_fields(id, std::slice::from_ref(&path)).unwrap();
+        let mut wrong = original.clone();
+        wrong.insert(path.clone(), FieldValue::U8(20));
+        assert!(backend.apply_changes(id, &wrong, &original).is_err());
+        assert_eq!(backend.read_fields(id, &[path]).unwrap(), original);
+    }
+
+    #[test]
+    fn batch_verifies_every_entity_before_applying_any_change() {
+        let backend = MockFm26Backend::new();
+        let path = FieldPath::from("attributes.ca");
+        let first = backend.read_fields(EntityId(1_000), std::slice::from_ref(&path)).unwrap();
+        let second = backend.read_fields(EntityId(1_001), std::slice::from_ref(&path)).unwrap();
+        let mut wrong = second.clone();
+        wrong.insert(path.clone(), FieldValue::U8(0));
+        let batch = [
+            (EntityId(1_000), (first.clone(), [(path.clone(), FieldValue::U8(100))].into())),
+            (EntityId(1_001), (wrong, [(path.clone(), FieldValue::U8(100))].into())),
+        ].into();
+        assert!(backend.apply_batch(&batch).is_err());
+        assert_eq!(backend.read_fields(EntityId(1_000), &[path.clone()]).unwrap(), first);
+        assert_eq!(backend.read_fields(EntityId(1_001), &[path]).unwrap(), second);
+    }
+}
