@@ -116,7 +116,7 @@ fn set_all_attributes(state: &AppState, entity_id: EntityId, target: f64) {
         Some(warning) => format!("{message} ({warning})"),
         None => message,
     };
-    state.notify_changed(&message);
+    state.notify_entity_updated(entity_id, &message);
 }
 
 fn toggle_entity_freeze(state: &AppState, entity_id: EntityId) {

@@ -1,5 +1,5 @@
 use crate::{
-    widgets::{chip, pretty_field, section_label, show_diff_dialog},
+    widgets::{chip, debounce, pretty_field, section_label, show_diff_dialog},
     AppState,
 };
 use adw::prelude::*;
@@ -7,7 +7,7 @@ use fmeditor_core::{
     bulk::transaction_from_preview,
     model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
     search::{fold_ascii, SearchIndex},
-    target_list::{default_target_lists_path, TargetList, TargetListStore},
+    target_list::{TargetList, TargetListStore},
     template::{capture_template_from_entity, load_user_templates, save_user_template, EditTemplate},
 };
 use std::{cell::RefCell, collections::{BTreeSet, HashMap}, rc::Rc};
@@ -26,16 +26,16 @@ fn matches_comma_query(name: &str, raw_query: &str) -> bool {
     terms.iter().any(|term| folded_name.contains(term))
 }
 
-fn persist_store(store: &TargetListStore) -> Option<String> {
-    let path = default_target_lists_path()?;
-    store.save(&path).err().map(|e| format!("could not save target lists: {e}"))
+fn persist_store(state: &AppState) -> Option<String> {
+    if let Err(error) = state.save_target_lists() {
+        return Some(format!("could not save target lists: {error}"));
+    }
+    state.notify_lists_changed("[SAVED] Target lists updated.");
+    None
 }
 
 pub fn build(page: &gtk::Box, state: &AppState) {
-    let initial_store = default_target_lists_path()
-        .and_then(|p| TargetListStore::load(&p).ok())
-        .unwrap_or_default();
-    let store: Rc<RefCell<TargetListStore>> = Rc::new(RefCell::new(initial_store));
+    let store = Rc::clone(&state.target_lists);
     let active_list_name: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let render_templates_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let syncing_combo: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(false));
@@ -136,14 +136,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let suggest_cache = Rc::new(RefCell::new(build_suggest_cache(state)));
     let st_sug_ref = state.clone();
     let cache_sug_ref = Rc::clone(&suggest_cache);
-    state.on_refresh(move || {
-        let club_len = st_sug_ref.backend().list_entities(EntityKind::Club).map(|v| v.len()).unwrap_or(0);
-        let player_len = st_sug_ref.backend().list_entities(EntityKind::Player).map(|v| v.len()).unwrap_or(0);
-        let staff_len = st_sug_ref.backend().list_entities(EntityKind::Staff).map(|v| v.len()).unwrap_or(0);
-        let cur_len = cache_sug_ref.borrow().0.len();
-        if cur_len != club_len + player_len + staff_len {
-            *cache_sug_ref.borrow_mut() = build_suggest_cache(&st_sug_ref);
-        }
+    state.on_refresh_kinds(vec![crate::ChangeKind::BackendSwapped], move || {
+        *cache_sug_ref.borrow_mut() = build_suggest_cache(&st_sug_ref);
     });
 
     // Template Cards Scroll
@@ -232,6 +226,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     render_members = {
         let members_wrap = members_wrap.clone();
         let store = Rc::clone(&store);
+        let state = state.clone();
         let active_list_name = Rc::clone(&active_list_name);
         let update_badge = Rc::clone(&update_badge);
         let render_combo = Rc::clone(&render_combo);
@@ -272,11 +267,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 let rc_rm = Rc::clone(&render_combo);
                 let slot_rm = Rc::clone(&slot);
                 let st_rm = status.clone();
+                let state_rm = state.clone();
                 rm.connect_clicked(move |_| {
                     if let Some(list) = store_rm.borrow_mut().get_mut(&active_rm) {
                         list.remove_by_name(&entry_name);
                     }
-                    let _ = persist_store(&store_rm.borrow());
+                    if let Some(error) = persist_store(&state_rm) {
+                        st_rm.set_text(&format!("[ERR] {error}"));
+                    }
                     st_rm.set_text(&format!("Removed '{entry_name}' from '{active_rm}'."));
                     ub_rm();
                     rc_rm();
@@ -296,25 +294,15 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     update_badge();
     render_members();
 
-    let store_refresh = Rc::clone(&store);
     let combo_refresh = Rc::clone(&render_combo);
     let badge_refresh = Rc::clone(&update_badge);
     let members_refresh = Rc::clone(&render_members);
-    let status_refresh = status.clone();
-    state.on_refresh(move || {
-        let Some(path) = default_target_lists_path() else {
-            status_refresh.set_text("[ERR] Could not locate the target-list configuration directory.");
-            return;
-        };
-        match TargetListStore::load(&path) {
-            Ok(fresh) => {
-                *store_refresh.borrow_mut() = fresh;
-                combo_refresh();
-                badge_refresh();
-                members_refresh();
-            }
-            Err(err) => status_refresh.set_text(&format!("[ERR] Could not reload saved target lists: {err}")),
-        }
+    state.on_refresh_kinds(
+        vec![crate::ChangeKind::TargetLists, crate::ChangeKind::BackendSwapped],
+        move || {
+            combo_refresh();
+            badge_refresh();
+            members_refresh();
     });
 
     // Combo selection handler
@@ -323,6 +311,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let ub_cb = Rc::clone(&update_badge);
     let rm_cb = Rc::clone(&render_members);
     let syncing_cb = Rc::clone(&syncing_combo);
+    let state_cb = state.clone();
     list_combo.connect_changed(move |combo| {
         if syncing_cb.get() {
             return;
@@ -332,7 +321,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             Some(id) => {
                 *active_cb.borrow_mut() = Some(id.to_owned());
                 store_cb.borrow_mut().set_last_used(id.to_owned());
-                let _ = persist_store(&store_cb.borrow());
+                if let Some(error) = persist_store(&state_cb) {
+                    state_cb.status_label.set_text(&format!("[ERR] {error}"));
+                }
             }
         }
         ub_cb();
@@ -348,6 +339,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let ub_new = Rc::clone(&update_badge);
     let rm_new = Rc::clone(&render_members);
     let status_new = status.clone();
+    let state_new = state.clone();
     create_list_btn.connect_clicked(move |_| {
         let name = entry_new.text().trim().to_owned();
         if name.is_empty() {
@@ -364,7 +356,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             return;
         }
         store_new.borrow_mut().lists.push(TargetList::with_kind(name.clone(), kind));
-        let warn = persist_store(&store_new.borrow());
+        let warn = persist_store(&state_new);
         *active_new.borrow_mut() = Some(name.clone());
         entry_new.set_text("");
         rc_new();
@@ -409,12 +401,15 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let ub_clr = Rc::clone(&update_badge);
     let rm_clr = Rc::clone(&render_members);
     let status_clr = status.clone();
+    let state_clr = state.clone();
     clear_list_btn.connect_clicked(move |_| {
         let Some(name) = active_clr.borrow().clone() else { return };
         if let Some(list) = store_clr.borrow_mut().get_mut(&name) {
             list.clear_entries();
         }
-        let _ = persist_store(&store_clr.borrow());
+        if let Some(error) = persist_store(&state_clr) {
+            status_clr.set_text(&format!("[ERR] {error}"));
+        }
         rc_clr();
         ub_clr();
         rm_clr();
@@ -428,10 +423,13 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let ub_del = Rc::clone(&update_badge);
     let rm_del = Rc::clone(&render_members);
     let status_del = status.clone();
+    let state_del = state.clone();
     delete_list_btn.connect_clicked(move |_| {
         let Some(name) = active_del.borrow_mut().take() else { return };
         store_del.borrow_mut().delete(&name);
-        let _ = persist_store(&store_del.borrow());
+        if let Some(error) = persist_store(&state_del) {
+            status_del.set_text(&format!("[ERR] {error}"));
+        }
         rc_del();
         ub_del();
         rm_del();
@@ -464,11 +462,13 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let rm_sug = render_members.clone();
         let status_sug = status.clone();
         let f_for_cb = filter_entry.clone();
-        f_entry.connect_changed(move |entry| {
+        let state_sug = state.clone();
+        let f_read = f_entry.clone();
+        let update_suggestions: Rc<dyn Fn()> = Rc::new(move || {
             while let Some(c) = sug_bar.first_child() {
                 sug_bar.remove(&c);
             }
-            let raw = entry.text();
+            let raw = f_read.text();
             let last_term = raw.rsplit(',').next().unwrap_or("").trim();
             if last_term.len() < 2 {
                 return;
@@ -499,6 +499,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 let rc_cb = Rc::clone(&rc_sug);
                 let rm_cb = Rc::clone(&rm_sug);
                 let status_cb = status_sug.clone();
+                let state_cb = state_sug.clone();
                 btn.connect_clicked(move |_| {
                     let maybe_list = act_cb.borrow().clone();
                     if let Some(list_name) = maybe_list {
@@ -512,7 +513,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                                 .map(|list| list.try_add_entity(&picked_entity));
                             match added {
                                 Some(Ok(true)) => {
-                                    if let Some(error) = persist_store(&st_cb.borrow()) {
+                                    if let Some(error) = persist_store(&state_cb) {
                                         status_cb.set_text(&format!("[ERR] {error}"));
                                         return;
                                     }
@@ -548,6 +549,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 sug_bar.insert(&btn, -1);
             }
         });
+        let update_suggestions_cb = Rc::clone(&update_suggestions);
+        let debounced_suggestions = debounce(std::time::Duration::from_millis(60), move || update_suggestions_cb());
+        f_entry.connect_changed(move |_| debounced_suggestions());
     }
 
     // Template Cards Renderer
@@ -785,7 +789,8 @@ fn show_add_items_picker(
 
     render_rows();
     let rr_search = Rc::clone(&render_rows);
-    search.connect_search_changed(move |_| rr_search());
+    let debounced_search = debounce(std::time::Duration::from_millis(60), move || rr_search());
+    search.connect_search_changed(move |_| debounced_search());
     let working_kind = Rc::clone(&working);
     let rr_kind = Rc::clone(&render_rows);
     kind_combo.connect_changed(move |_| {
@@ -806,6 +811,7 @@ fn show_add_items_picker(
     cancel.connect_clicked(move |_| d_cancel.close());
 
     let d_ok = dialog.clone();
+    let state_add = state.clone();
     add_btn.connect_clicked(move |_| {
         let chosen = working.borrow().clone();
         let mut added = 0usize;
@@ -829,15 +835,15 @@ fn show_add_items_picker(
             d_ok.close();
             return;
         }
-        if let Some(error) = persist_store(&updated_store) {
-            status_out.set_text(&format!("[ERR] {error}"));
+        let message = format!("[SAVED] Added {added} item(s) to '{list_name}'.");
+        if let Err(error) = state_add.commit_target_lists(updated_store, &message) {
+            status_out.set_text(&format!("[ERR] Could not save target lists: {error}"));
             return;
         }
-        *store.borrow_mut() = updated_store;
         render_combo();
         update_badge();
         render_members();
-        status_out.set_text(&format!("[SAVED] Added {added} item(s) to '{list_name}'."));
+        status_out.set_text(&message);
         d_ok.close();
     });
 

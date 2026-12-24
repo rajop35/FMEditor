@@ -49,6 +49,9 @@ pub trait GameBackend: Send + Sync {
     fn attachment(&self) -> Option<AttachmentInfo>;
     fn diagnostics(&self) -> Vec<Diagnostic>;
     fn list_entities(&self, kind: EntityKind) -> Result<Vec<Entity>, BackendError>;
+    fn entity_count(&self, kind: EntityKind) -> usize {
+        self.list_entities(kind).map(|entities| entities.len()).unwrap_or(0)
+    }
     fn get_entity(&self, id: EntityId) -> Result<Entity, BackendError>;
     fn read_fields(&self, id: EntityId, fields: &[FieldPath]) -> Result<BTreeMap<FieldPath, FieldValue>, BackendError>;
     fn apply_changes(&self, id: EntityId, expected: &BTreeMap<FieldPath, FieldValue>, changes: &BTreeMap<FieldPath, FieldValue>) -> Result<(), BackendError>;

@@ -81,9 +81,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     // Quick stats row
     let stats_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let p_count = state.backend().list_entities(EntityKind::Player).map(|v| v.len()).unwrap_or_default();
-    let c_count = state.backend().list_entities(EntityKind::Club).map(|v| v.len()).unwrap_or_default();
-    let s_count = state.backend().list_entities(EntityKind::Staff).map(|v| v.len()).unwrap_or_default();
+    let p_count = state.backend().entity_count(EntityKind::Player);
+    let c_count = state.backend().entity_count(EntityKind::Club);
+    let s_count = state.backend().entity_count(EntityKind::Staff);
     let (p_tile, p_val) = stat_tile("Players", &p_count.to_string());
     let (c_tile, c_val) = stat_tile("Clubs", &c_count.to_string());
     let (s_tile, s_val) = stat_tile("Staff", &s_count.to_string());
@@ -97,13 +97,19 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     content.append(&stats_row);
 
     let st_refresh = state.clone();
-    state.on_refresh(move || {
+    let p_val_ref = p_val.clone();
+    let c_val_ref = c_val.clone();
+    let s_val_ref = s_val.clone();
+    state.on_refresh_kinds(vec![crate::ChangeKind::BackendSwapped], move || {
         let be = st_refresh.backend();
-        p_val.set_text(&be.list_entities(EntityKind::Player).map(|v| v.len()).unwrap_or_default().to_string());
-        c_val.set_text(&be.list_entities(EntityKind::Club).map(|v| v.len()).unwrap_or_default().to_string());
-        s_val.set_text(&be.list_entities(EntityKind::Staff).map(|v| v.len()).unwrap_or_default().to_string());
-        j_val.set_text(&st_refresh.journal.borrow().batches().len().to_string());
-        f_val.set_text(&st_refresh.freezes.borrow().rules.len().to_string());
+        p_val_ref.set_text(&be.entity_count(EntityKind::Player).to_string());
+        c_val_ref.set_text(&be.entity_count(EntityKind::Club).to_string());
+        s_val_ref.set_text(&be.entity_count(EntityKind::Staff).to_string());
+    });
+    let st_counts = state.clone();
+    state.on_refresh(move || {
+            j_val.set_text(&st_counts.journal.borrow().batches().len().to_string());
+            f_val.set_text(&st_counts.freezes.borrow().rules.len().to_string());
     });
 
     // Live process discovery panel
@@ -147,7 +153,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             match rx.recv().await {
                 Ok(candidates) if candidates.is_empty() => {
                     *st_ui.detected_pid.borrow_mut() = None;
-                    st_ui.notify_changed("[SCAN] No running fm.exe process found — staying in DEMO mode.");
+                    st_ui.notify_kind(crate::ChangeKind::Status, "[SCAN] No running fm.exe process found — staying in DEMO mode.");
                     output.set_text(
                         "No running fm.exe process detected.\n\
                          Launch FM26 via Steam/Proton, Heroic, Lutris, or Bottles, then scan again.",
@@ -157,7 +163,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     let first_pid = candidates.first().map(|c| c.pid);
                     *st_ui.detected_pid.borrow_mut() = first_pid;
                     if let Some(pid) = first_pid {
-                        st_ui.notify_changed(&format!(
+                        st_ui.notify_kind(crate::ChangeKind::Status, &format!(
                             "[GAME FOUND] PID {pid} detected (memory editing locked R/O — no verified profile)."
                         ));
                     }
@@ -419,7 +425,7 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
             "Linked freeze/backup profile to '{}' ({fp}). Note: live entity data still requires a verified game_plugin.dll profile.",
             save_for_link.name
         ));
-        st_link.notify_changed(&format!("[SAVE LINKED] {} ({fp})", save_for_link.name));
+        st_link.notify_kind(crate::ChangeKind::Status, &format!("[SAVE LINKED] {} ({fp})", save_for_link.name));
     });
 
     let backup_btn = gtk::Button::with_label("[BACKUP]");
@@ -476,9 +482,9 @@ fn attach_live_fm26(state: &AppState, output: &gtk::Label, read_write: bool) {
             let pid = cand.pid;
             let base = cand.module_base.unwrap_or(0);
             let live = fmeditor_linux::fm26_live::Fm26LiveBackend::attach(cand, read_write)?;
-            let pc = live.list_entities(EntityKind::Player)?.len();
-            let cc = live.list_entities(EntityKind::Club)?.len();
-            let sc = live.list_entities(EntityKind::Staff)?.len();
+            let pc = live.entity_count(EntityKind::Player);
+            let cc = live.entity_count(EntityKind::Club);
+            let sc = live.entity_count(EntityKind::Staff);
             let msg = format!(
                 "Connected to FM26 PID {pid} (game_plugin.dll @ {base:#x}) in {mode_txt} mode!\nLoaded {pc} players • {cc} clubs • {sc} staff."
             );

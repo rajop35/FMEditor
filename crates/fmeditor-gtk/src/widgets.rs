@@ -3,7 +3,27 @@ use fmeditor_core::{
     bulk::{BulkDiffPreview, DiffStatus},
     model::FieldValue,
 };
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
+
+pub fn debounce<F>(delay: Duration, callback: F) -> impl Fn() + 'static
+where
+    F: Fn() + 'static,
+{
+    let pending = Rc::new(std::cell::RefCell::new(None::<gtk::glib::SourceId>));
+    let callback = Rc::new(callback);
+    move || {
+        if let Some(source) = pending.borrow_mut().take() {
+            source.remove();
+        }
+        let pending_cb = Rc::clone(&pending);
+        let callback = Rc::clone(&callback);
+        let source = gtk::glib::timeout_add_local_once(delay, move || {
+            pending_cb.borrow_mut().take();
+            callback();
+        });
+        *pending.borrow_mut() = Some(source);
+    }
+}
 
 pub fn attr_css_class(value: f64) -> &'static str {
     if value <= 5.0 {

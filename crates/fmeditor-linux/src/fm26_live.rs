@@ -724,6 +724,14 @@ impl GameBackend for Fm26LiveBackend {
         })
     }
 
+    fn entity_count(&self, kind: EntityKind) -> usize {
+        self.cache.read().map(|cache| match kind {
+            EntityKind::Player => cache.players.len(),
+            EntityKind::Staff => cache.staff.len(),
+            EntityKind::Club => cache.clubs.len(),
+        }).unwrap_or(0)
+    }
+
     fn get_entity(&self, id: EntityId) -> Result<Entity, BackendError> {
         let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
         let kind = *cache.kind_by_id.get(&id).ok_or(BackendError::NotFound(id))?;

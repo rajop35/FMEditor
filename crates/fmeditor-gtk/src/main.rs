@@ -4,10 +4,11 @@ mod widgets;
 use adw::prelude::*;
 use fmeditor_core::{
     backend::BackendMode,
-    freeze::FreezeManager,
+    freeze::{FreezeManager, FreezeRule},
     journal::{default_journal_path, EditJournal, FieldChange, JournalBatch},
     mock::MockFm26Backend,
     model::{EntityId, FieldPath, FieldValue},
+    target_list::{default_target_lists_path, TargetListStore},
     GameBackend,
 };
 use gtk::glib;
@@ -18,11 +19,22 @@ use std::{
     sync::Arc,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    BackendSwapped,
+    Entities,
+    EntityUpdated(EntityId),
+    TargetLists,
+    Freezes,
+    Status,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     backend: Rc<RefCell<Arc<dyn GameBackend>>>,
     pub journal: Rc<RefCell<EditJournal>>,
     pub freezes: Rc<RefCell<FreezeManager>>,
+    pub target_lists: Rc<RefCell<TargetListStore>>,
     pub active_save_fingerprint: Rc<RefCell<String>>,
     pub active_save_name: Rc<RefCell<Option<String>>>,
     pub detected_pid: Rc<RefCell<Option<u32>>>,
@@ -32,7 +44,8 @@ pub struct AppState {
     pub mode_pill: gtk::Label,
     pub freeze_pill: gtk::Label,
     pub window: Rc<RefCell<Option<gtk::Window>>>,
-    refresh_hooks: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
+    refresh_hooks: Rc<RefCell<Vec<(Option<Vec<ChangeKind>>, Rc<dyn Fn()>)>>>,
+    entity_refresh_hooks: Rc<RefCell<Vec<Rc<dyn Fn(EntityId)>>>>,
 }
 
 impl AppState {
@@ -42,11 +55,19 @@ impl AppState {
 
     pub fn set_backend(&self, new_backend: Arc<dyn GameBackend>, message: &str) {
         *self.backend.borrow_mut() = new_backend;
-        self.notify_changed(message);
+        self.notify_kind(ChangeKind::BackendSwapped, message);
     }
 
     pub fn on_refresh(&self, hook: impl Fn() + 'static) {
-        self.refresh_hooks.borrow_mut().push(Rc::new(hook));
+        self.refresh_hooks.borrow_mut().push((None, Rc::new(hook)));
+    }
+
+    pub fn on_refresh_kinds(&self, kinds: Vec<ChangeKind>, hook: impl Fn() + 'static) {
+        self.refresh_hooks.borrow_mut().push((Some(kinds), Rc::new(hook)));
+    }
+
+    pub fn on_entity_updated(&self, hook: impl Fn(EntityId) + 'static) {
+        self.entity_refresh_hooks.borrow_mut().push(Rc::new(hook));
     }
 
     pub fn update_connection_pills(&self) {
@@ -113,9 +134,49 @@ impl AppState {
     }
 
     pub fn notify_changed(&self, message: &str) {
+        self.notify_kind(ChangeKind::Entities, message);
+    }
+
+    pub fn notify_entity_updated(&self, id: EntityId, message: &str) {
+        let hooks = self.entity_refresh_hooks.borrow().clone();
+        for hook in hooks {
+            hook(id);
+        }
+        self.notify_kind(ChangeKind::EntityUpdated(id), message);
+    }
+
+    pub fn notify_lists_changed(&self, message: &str) {
+        self.notify_kind(ChangeKind::TargetLists, message);
+    }
+
+    pub fn save_target_lists(&self) -> Result<(), String> {
+        let path = default_target_lists_path()
+            .ok_or_else(|| "could not locate the target-list configuration directory".to_owned())?;
+        self.target_lists.borrow().save(&path).map_err(|err| err.to_string())
+    }
+
+    pub fn commit_target_lists(&self, updated: TargetListStore, message: &str) -> Result<(), String> {
+        let path = default_target_lists_path()
+            .ok_or_else(|| "could not locate the target-list configuration directory".to_owned())?;
+        updated.save(&path).map_err(|err| err.to_string())?;
+        *self.target_lists.borrow_mut() = updated;
+        self.notify_lists_changed(message);
+        Ok(())
+    }
+
+    pub fn notify_kind(&self, kind: ChangeKind, message: &str) {
         self.status_label.set_text(message);
         self.update_connection_pills();
-        let hooks: Vec<_> = self.refresh_hooks.borrow().iter().cloned().collect();
+        let hooks: Vec<_> = self
+            .refresh_hooks
+            .borrow()
+            .iter()
+            .filter(|(filter, _)| match filter {
+                None => true,
+                Some(kinds) => kinds.contains(&kind),
+            })
+            .map(|(_, cb)| Rc::clone(cb))
+            .collect();
         for hook in hooks {
             hook();
         }
@@ -228,7 +289,13 @@ impl AppState {
         if !warnings.is_empty() {
             msg.push_str(&format!(" ({})", warnings.join("; ")));
         }
-        self.notify_changed(&msg);
+        if enriched.len() == 1 {
+            if let Some(id) = enriched.keys().next() {
+                self.notify_entity_updated(*id, &msg);
+            }
+        } else {
+            self.notify_changed(&msg);
+        }
         Ok(count)
     }
 
@@ -275,9 +342,69 @@ impl AppState {
         if !warnings.is_empty() {
             msg.push_str(&format!(" ({})", warnings.join("; ")));
         }
-        self.notify_changed(&msg);
+        if tx.len() == 1 {
+            if let Some(id) = tx.keys().next() {
+                self.notify_entity_updated(*id, &msg);
+            } else {
+                self.notify_changed(&msg);
+            }
+        } else {
+            self.notify_changed(&msg);
+        }
         Ok(msg)
     }
+}
+
+struct FreezeTick {
+    backend: Arc<dyn GameBackend>,
+    rules: Vec<FreezeRule>,
+}
+
+fn start_freeze_worker() -> std::io::Result<async_channel::Sender<FreezeTick>> {
+    let (sender, receiver) = async_channel::bounded::<FreezeTick>(1);
+    std::thread::Builder::new()
+        .name("fmeditor-freeze".into())
+        .spawn(move || {
+            while let Ok(tick) = receiver.recv_blocking() {
+                if !matches!(tick.backend.mode(), BackendMode::Demo | BackendMode::LiveReadWrite) {
+                    continue;
+                }
+
+                let mut rules_by_entity: BTreeMap<EntityId, Vec<FreezeRule>> = BTreeMap::new();
+                for rule in tick.rules {
+                    rules_by_entity.entry(rule.entity_id).or_default().push(rule);
+                }
+
+                let mut drifted = BTreeMap::new();
+                for (id, rules) in rules_by_entity {
+                    let fields: Vec<_> = rules.iter().map(|rule| rule.field.clone()).collect();
+                    match tick.backend.read_fields(id, &fields) {
+                        Ok(actual) => {
+                            let mut expected = BTreeMap::new();
+                            let mut changes = BTreeMap::new();
+                            for rule in rules {
+                                if actual.get(&rule.field) != Some(&rule.value) {
+                                    if let Some(value) = actual.get(&rule.field) {
+                                        expected.insert(rule.field.clone(), value.clone());
+                                        changes.insert(rule.field, rule.value);
+                                    }
+                                }
+                            }
+                            if !changes.is_empty() {
+                                drifted.insert(id, (expected, changes));
+                            }
+                        }
+                        Err(error) => tracing::warn!(%error, entity_id = id.0, "freeze rule values could not be read"),
+                    }
+                }
+                if !drifted.is_empty() {
+                    if let Err(error) = tick.backend.apply_batch(&drifted) {
+                        tracing::warn!(%error, "drifted freeze rules could not be reapplied");
+                    }
+                }
+            }
+        })?;
+    Ok(sender)
 }
 
 fn main() -> glib::ExitCode {
@@ -353,10 +480,20 @@ fn build_ui(app: &adw::Application) {
     freeze_pill.add_css_class("led-freeze-idle");
 
     let initial_backend: Arc<dyn GameBackend> = Arc::new(MockFm26Backend::new());
+    let target_lists = default_target_lists_path()
+        .and_then(|path| match TargetListStore::load(&path) {
+            Ok(store) => Some(store),
+            Err(error) => {
+                tracing::error!(%error, "could not load saved target lists");
+                None
+            }
+        })
+        .unwrap_or_default();
     let state = AppState {
         backend: Rc::new(RefCell::new(initial_backend)),
         journal: Rc::new(RefCell::new(journal)),
         freezes: Rc::new(RefCell::new(freezes)),
+        target_lists: Rc::new(RefCell::new(target_lists)),
         active_save_fingerprint: Rc::new(RefCell::new("demo-save-v1".into())),
         active_save_name: Rc::new(RefCell::new(None)),
         detected_pid: Rc::new(RefCell::new(None)),
@@ -367,6 +504,7 @@ fn build_ui(app: &adw::Application) {
         freeze_pill: freeze_pill.clone(),
         window: Rc::new(RefCell::new(None)),
         refresh_hooks: Rc::new(RefCell::new(Vec::new())),
+        entity_refresh_hooks: Rc::new(RefCell::new(Vec::new())),
     };
 
     let window = adw::ApplicationWindow::builder()
@@ -434,10 +572,18 @@ fn build_ui(app: &adw::Application) {
     header.pack_end(&save_pill);
     header.pack_end(&game_pill);
 
-    // Background drift-only freeze loop
+    // Freeze drift checks run off the GTK thread; only the latest snapshot is queued.
     let backend_cell = Rc::clone(&state.backend);
     let manager = Rc::clone(&state.freezes);
     let freeze_pill_timer = freeze_pill.clone();
+    let freeze_sender = match start_freeze_worker() {
+        Ok(sender) => Some(sender),
+        Err(error) => {
+            tracing::error!(%error, "could not start freeze worker");
+            status_label.set_text(&format!("[ERR] Could not start freeze worker: {error}"));
+            None
+        }
+    };
     glib::timeout_add_seconds_local(1, move || {
         let backend = Arc::clone(&backend_cell.borrow());
         let rules = manager.borrow().rules.clone();
@@ -449,17 +595,13 @@ fn build_ui(app: &adw::Application) {
             freeze_pill_timer.remove_css_class("led-freeze-idle");
             freeze_pill_timer.add_css_class("led-freeze");
         }
-        if matches!(backend.mode(), BackendMode::Demo | BackendMode::LiveReadWrite) {
-            for rule in rules {
-                if let Ok(actual) = backend.read_fields(rule.entity_id, std::slice::from_ref(&rule.field)) {
-                    if let Some(current) = actual.get(&rule.field) {
-                        if current != &rule.value {
-                            let changes = [(rule.field.clone(), rule.value.clone())].into();
-                            if let Err(error) = backend.apply_changes(rule.entity_id, &actual, &changes) {
-                                tracing::warn!(%error, "freeze rule could not be reapplied");
-                            }
-                        }
-                    }
+        if let Some(sender) = &freeze_sender {
+            let tick = FreezeTick { backend, rules };
+            match sender.try_send(tick) {
+                Ok(()) | Err(async_channel::TrySendError::Full(_)) => {}
+                Err(async_channel::TrySendError::Closed(_)) => {
+                    tracing::error!("freeze worker stopped; freeze checks are disabled");
+                    return glib::ControlFlow::Break;
                 }
             }
         }

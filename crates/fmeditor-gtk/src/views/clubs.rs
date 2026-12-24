@@ -1,6 +1,6 @@
 use crate::{
     views::saved_lists,
-    widgets::{apply_kit_swatch_color, attr_badge, chip, section_label},
+    widgets::{apply_kit_swatch_color, attr_badge, chip, debounce, section_label},
     AppState,
 };
 use adw::prelude::*;
@@ -126,7 +126,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     render_list();
 
     let rl_search = Rc::clone(&render_list);
-    search.connect_search_changed(move |_| rl_search());
+    let debounced_search = debounce(std::time::Duration::from_millis(60), move || rl_search());
+    search.connect_search_changed(move |_| debounced_search());
 
     let filt_sel = Rc::clone(&filtered_ids);
     let sel_id = Rc::clone(&selected_id);
@@ -146,21 +147,41 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let rl_ref = Rc::clone(&render_list);
     let rd_ref = Rc::clone(&render_detail);
     let sel_ref = Rc::clone(&selected_id);
-    state.on_refresh(move || {
+    state.on_refresh_kinds(
+        vec![crate::ChangeKind::Entities, crate::ChangeKind::BackendSwapped],
+        move || {
         if let Ok(fresh) = st_ref.backend().list_entities(EntityKind::Club) {
-            let needs_rebuild = {
-                let prev = clubs_ref.borrow();
-                prev.len() != fresh.len() || prev.first().map(|e| e.id) != fresh.first().map(|e| e.id)
-            };
-            if needs_rebuild {
-                *idx_ref.borrow_mut() = SearchIndex::build(&fresh);
-                *map_ref.borrow_mut() = fresh.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
-            }
+            *idx_ref.borrow_mut() = SearchIndex::build(&fresh);
+            *map_ref.borrow_mut() = fresh.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
             *clubs_ref.borrow_mut() = fresh;
             rl_ref();
             if let Some(id) = *sel_ref.borrow() {
                 rd_ref(id);
             }
+        }
+        },
+    );
+
+    let st_entity = state.clone();
+    let clubs_entity = Rc::clone(&clubs);
+    let map_entity = Rc::clone(&id_to_idx);
+    let idx_entity = Rc::clone(&search_index);
+    let rl_entity = Rc::clone(&render_list);
+    let rd_entity = Rc::clone(&render_detail);
+    let sel_entity = Rc::clone(&selected_id);
+    state.on_entity_updated(move |id| {
+        let Some(index) = map_entity.borrow().get(&id).copied() else { return };
+        let Ok(updated) = st_entity.backend().get_entity(id) else { return };
+        let mut entities = clubs_entity.borrow_mut();
+        let name_changed = entities[index].name != updated.name;
+        entities[index] = updated;
+        drop(entities);
+        if name_changed {
+            *idx_entity.borrow_mut() = SearchIndex::build(&clubs_entity.borrow());
+        }
+        rl_entity();
+        if *sel_entity.borrow() == Some(id) {
+            rd_entity(id);
         }
     });
 }

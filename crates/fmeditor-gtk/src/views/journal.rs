@@ -149,6 +149,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                         let Some(batches) = st_rb.journal.borrow_mut().rollback_to(&cp_name) else {
                             return;
                         };
+                        let changed_ids: std::collections::BTreeSet<_> = batches
+                            .iter()
+                            .flat_map(|batch| batch.changes.iter().map(|change| change.entity_id))
+                            .collect();
                         let mut undone = 0usize;
                         for b in &batches {
                             let tx = crate::views::journal_transaction(b, false);
@@ -161,7 +165,13 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                         let _ = st_rb.persist_journal_safe();
                         let msg = format!("[ROLLBACK] Returned to checkpoint '{cp_name}' ({undone} change(s) reverted).");
                         status_rb.set_text(&msg);
-                        st_rb.notify_changed(&msg);
+                        if changed_ids.len() == 1 {
+                            if let Some(id) = changed_ids.iter().next() {
+                                st_rb.notify_entity_updated(*id, &msg);
+                            }
+                        } else {
+                            st_rb.notify_changed(&msg);
+                        }
                     });
                     row.append(&lbl);
                     row.append(&rb_btn);
@@ -203,7 +213,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     unfreeze.connect_clicked(move |_| {
                         st_u.freezes.borrow_mut().remove(rid, &rfield);
                         let _ = st_u.persist_freezes_safe();
-                        st_u.notify_changed(&format!("[UNFREEZE] Removed rule on #{}", rid.0));
+                        st_u.notify_kind(crate::ChangeKind::Freezes, &format!("[UNFREEZE] Removed rule on #{}", rid.0));
                     });
                     row.append(&lbl);
                     row.append(&unfreeze);
@@ -249,7 +259,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             None => format!("[CHECKPOINT] '{name}' saved to disk."),
         };
         s_cp.set_text(&msg);
-        st_cp.notify_changed(&msg);
+        st_cp.notify_kind(crate::ChangeKind::Status, &msg);
     });
 
     // Exports

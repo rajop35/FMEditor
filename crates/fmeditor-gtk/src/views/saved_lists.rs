@@ -2,8 +2,9 @@ use crate::AppState;
 use adw::prelude::*;
 use fmeditor_core::{
     model::EntityId,
-    target_list::{default_target_lists_path, TargetList, TargetListStore},
+    target_list::{TargetList, TargetListStore},
 };
+use std::rc::Rc;
 
 pub fn add_to_list_button(entity_id: EntityId, state: &AppState) -> gtk::Button {
     let button = gtk::Button::with_label("[+ LIST]");
@@ -19,18 +20,7 @@ pub fn add_to_list_button(entity_id: EntityId, state: &AppState) -> gtk::Button 
                 return;
             }
         };
-        let Some(path) = default_target_lists_path() else {
-            state.status_label.set_text("[ERR] Could not locate the target-list configuration directory.");
-            return;
-        };
-        let store = match TargetListStore::load(&path) {
-            Ok(store) => store,
-            Err(err) => {
-                state.status_label.set_text(&format!("[ERR] Could not load saved target lists: {err}"));
-                return;
-            }
-        };
-        show_add_dialog(&state, entity, path, store);
+        show_add_dialog(&state, entity, Rc::clone(&state.target_lists));
     });
 
     button
@@ -42,12 +32,7 @@ pub fn quick_add_button(entity_id: EntityId, state: &AppState, compact: bool) ->
     let label = if compact { "⚡" } else { "[⚡ QUICK ADD]" };
     let button = gtk::Button::with_label(label);
     button.add_css_class("retro-gold");
-    let tip = default_target_lists_path()
-        .and_then(|p| TargetListStore::load(&p).ok())
-        .and_then(|s| s.last_used)
-        .map(|name| format!("Quick add to last-used list '{name}' (same-type enforced)"))
-        .unwrap_or_else(|| "Quick add to last-used list (use [+ LIST] once to pick one)".into());
-    button.set_tooltip_text(Some(&tip));
+    button.set_tooltip_text(Some("Quick add to your last-used Saved Target List (same-type enforced)"));
 
     let state = state.clone();
     button.connect_clicked(move |_| {
@@ -58,17 +43,7 @@ pub fn quick_add_button(entity_id: EntityId, state: &AppState, compact: bool) ->
                 return;
             }
         };
-        let Some(path) = default_target_lists_path() else {
-            state.status_label.set_text("[ERR] Could not locate target-list configuration directory.");
-            return;
-        };
-        let mut store = match TargetListStore::load(&path) {
-            Ok(store) => store,
-            Err(err) => {
-                state.status_label.set_text(&format!("[ERR] Could not load saved target lists: {err}"));
-                return;
-            }
-        };
+        let mut store = state.target_lists.borrow().clone();
         let Some(last_name) = store.last_used.clone() else {
             state.status_label.set_text("[INFO] No last-used list yet — click [+ LIST] once to pick or create one.");
             return;
@@ -77,16 +52,20 @@ pub fn quick_add_button(entity_id: EntityId, state: &AppState, compact: bool) ->
             Some(list) => list.try_add_entity(&entity),
             None => {
                 store.last_used = None;
-                let _ = store.save(&path);
-                state.status_label.set_text(&format!("[INFO] Last-used list '{last_name}' no longer exists — click [+ LIST] to pick one."));
+                match state.commit_target_lists(store, &format!("[INFO] Last-used list '{last_name}' no longer exists — click [+ LIST] to pick one.")) {
+                    Ok(()) => {}
+                    Err(err) => state.status_label.set_text(&format!("[ERR] Could not save target list: {err}")),
+                }
                 return;
             }
         };
         match result {
-            Ok(true) => match store.save(&path) {
-                Ok(()) => state.notify_changed(&format!("[⚡ QUICK ADD] Added '{}' to '{last_name}'.", entity.name)),
-                Err(err) => state.status_label.set_text(&format!("[ERR] Could not save list: {err}")),
-            },
+            Ok(true) => {
+                let message = format!("[⚡ QUICK ADD] Added '{}' to '{last_name}'.", entity.name);
+                if let Err(err) = state.commit_target_lists(store, &message) {
+                    state.status_label.set_text(&format!("[ERR] Could not save list: {err}"));
+                }
+            }
             Ok(false) => {
                 state.status_label.set_text(&format!("[INFO] '{}' is already in '{last_name}'.", entity.name));
             }
@@ -105,17 +84,7 @@ pub fn quick_add_many(entity_ids: &[EntityId], state: &AppState) {
         state.status_label.set_text("[INFO] No players shown to add.");
         return;
     }
-    let Some(path) = default_target_lists_path() else {
-        state.status_label.set_text("[ERR] Could not locate target-list configuration directory.");
-        return;
-    };
-    let mut store = match TargetListStore::load(&path) {
-        Ok(store) => store,
-        Err(err) => {
-            state.status_label.set_text(&format!("[ERR] Could not load saved target lists: {err}"));
-            return;
-        }
-    };
+    let mut store = state.target_lists.borrow().clone();
     let Some(last_name) = store.last_used.clone() else {
         state.status_label.set_text("[INFO] No last-used list yet — click [+ LIST] once to pick or create one.");
         return;
@@ -145,19 +114,18 @@ pub fn quick_add_many(entity_ids: &[EntityId], state: &AppState) {
         state.status_label.set_text(&format!("[ERR] {err}"));
         return;
     }
-    match store.save(&path) {
-        Ok(()) => state.notify_changed(&format!(
-            "[⚡ QUICK ADD] Added {added} item(s) to '{last_name}' ({skipped} already present)."
-        )),
-        Err(err) => state.status_label.set_text(&format!("[ERR] Could not save list: {err}")),
+    let message = format!(
+        "[⚡ QUICK ADD] Added {added} item(s) to '{last_name}' ({skipped} already present)."
+    );
+    if let Err(err) = state.commit_target_lists(store, &message) {
+        state.status_label.set_text(&format!("[ERR] Could not save list: {err}"));
     }
 }
 
 fn show_add_dialog(
     state: &AppState,
     entity: fmeditor_core::model::Entity,
-    path: std::path::PathBuf,
-    store: TargetListStore,
+    store: Rc<std::cell::RefCell<TargetListStore>>,
 ) {
     let dialog = gtk::Window::builder()
         .title(format!("Add {} to a Saved Target List", entity.name))
@@ -183,14 +151,14 @@ fn show_add_dialog(
     root.append(&info);
 
     let list_combo = gtk::ComboBoxText::new();
-    let eligible: Vec<String> = store
+    let eligible: Vec<String> = store.borrow()
         .lists
         .iter()
         .filter(|list| list.entries.is_empty() || list.kind == Some(entity.kind))
         .map(|list| list.name.clone())
         .collect();
     for (index, name) in eligible.iter().enumerate() {
-        let label = store
+        let label = store.borrow()
             .get(name)
             .map(|list| format!("{} ({} item(s))", list.name, list.entries.len()))
             .unwrap_or_else(|| name.clone());
@@ -224,7 +192,7 @@ fn show_add_dialog(
 
     let state_add = state.clone();
     let entity_add = entity.clone();
-    let path_add = path.clone();
+    let store_add_ref = Rc::clone(&store);
     let names_add = eligible.clone();
     let combo_add = list_combo.clone();
     let dialog_add = dialog.clone();
@@ -237,13 +205,7 @@ fn show_add_dialog(
             state_add.status_label.set_text("[ERR] Selected target list is no longer available.");
             return;
         };
-        let mut current = match TargetListStore::load(&path_add) {
-            Ok(store) => store,
-            Err(err) => {
-                state_add.status_label.set_text(&format!("[ERR] Could not reload saved target lists: {err}"));
-                return;
-            }
-        };
+        let mut current = store_add_ref.borrow().clone();
         let result = match current.get_mut(name) {
             Some(list) => list.try_add_entity(&entity_add),
             None => {
@@ -254,16 +216,18 @@ fn show_add_dialog(
         match result {
             Ok(false) => {
                 current.set_last_used(name.clone());
-                let _ = current.save(&path_add);
-                state_add.status_label.set_text(&format!("[INFO] '{}' is already in '{name}'.", entity_add.name));
-                dialog_add.close();
+                let message = format!("[INFO] '{}' is already in '{name}'.", entity_add.name);
+                match state_add.commit_target_lists(current, &message) {
+                    Ok(()) => dialog_add.close(),
+                    Err(err) => state_add.status_label.set_text(&format!("[ERR] Could not save target list: {err}")),
+                }
             }
             Err(err) => state_add.status_label.set_text(&format!("[ERR] {err}")),
             Ok(true) => {
                 current.set_last_used(name.clone());
-                match current.save(&path_add) {
+                let message = format!("[SAVED] Added '{}' to '{name}'.", entity_add.name);
+                match state_add.commit_target_lists(current, &message) {
                     Ok(()) => {
-                        state_add.notify_changed(&format!("[SAVED] Added '{}' to '{name}'.", entity_add.name));
                         dialog_add.close();
                     }
                     Err(err) => state_add.status_label.set_text(&format!("[ERR] Could not save target list: {err}")),
@@ -274,7 +238,7 @@ fn show_add_dialog(
 
     let state_create = state.clone();
     let entity_create = entity;
-    let path_create = path;
+    let store_create_ref = Rc::clone(&store);
     let name_entry = new_name.clone();
     let dialog_create = dialog.clone();
     create.connect_clicked(move |_| {
@@ -283,13 +247,7 @@ fn show_add_dialog(
             state_create.status_label.set_text("[ERR] Enter a name for the new target list.");
             return;
         }
-        let mut current = match TargetListStore::load(&path_create) {
-            Ok(store) => store,
-            Err(err) => {
-                state_create.status_label.set_text(&format!("[ERR] Could not reload saved target lists: {err}"));
-                return;
-            }
-        };
+        let mut current = store_create_ref.borrow().clone();
         if current.get(&name).is_some() {
             state_create.status_label.set_text(&format!("[ERR] A list named '{name}' already exists."));
             return;
@@ -301,9 +259,9 @@ fn show_add_dialog(
         }
         current.lists.push(list);
         current.set_last_used(name.clone());
-        match current.save(&path_create) {
+        let message = format!("[SAVED] Added '{}' to new list '{name}'.", entity_create.name);
+        match state_create.commit_target_lists(current, &message) {
             Ok(()) => {
-                state_create.notify_changed(&format!("[SAVED] Added '{}' to new list '{name}'.", entity_create.name));
                 dialog_create.close();
             }
             Err(err) => state_create.status_label.set_text(&format!("[ERR] Could not save target list: {err}")),

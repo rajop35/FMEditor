@@ -131,6 +131,9 @@ impl GameBackend for MockFm26Backend {
     fn list_entities(&self, kind: EntityKind) -> Result<Vec<Entity>, BackendError> {
         Ok(self.entities.read().map_err(|e| BackendError::Other(e.to_string()))?.values().filter(|e| e.kind == kind).cloned().collect())
     }
+    fn entity_count(&self, kind: EntityKind) -> usize {
+        self.entities.read().map(|entities| count_kind(&entities, kind)).unwrap_or(0)
+    }
     fn get_entity(&self, id: EntityId) -> Result<Entity, BackendError> {
         self.entities.read().map_err(|e| BackendError::Other(e.to_string()))?.get(&id).cloned().ok_or(BackendError::NotFound(id))
     }
@@ -173,6 +176,9 @@ mod tests {
     fn deterministic_seed_counts_and_atomic_verification() {
         let backend = MockFm26Backend::new();
         assert_eq!(backend.counts(), (12, 180, 45));
+        assert_eq!(backend.entity_count(EntityKind::Player), 180);
+        assert_eq!(backend.entity_count(EntityKind::Club), 12);
+        assert_eq!(backend.entity_count(EntityKind::Staff), 45);
         assert!(backend.get_entity(EntityId(1_000)).unwrap().fields.len() > 50);
         let id = EntityId(1_000);
         let path = FieldPath::from("attributes.ca");
