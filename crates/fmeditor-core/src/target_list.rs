@@ -115,6 +115,8 @@ impl TargetList {
 pub struct TargetListStore {
     #[serde(default)]
     pub lists: Vec<TargetList>,
+    #[serde(default)]
+    pub last_used: Option<String>,
 }
 
 impl TargetListStore {
@@ -145,6 +147,16 @@ impl TargetListStore {
 
     pub fn delete(&mut self, name: &str) {
         self.lists.retain(|l| !l.name.eq_ignore_ascii_case(name));
+        if self.last_used.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(name)) {
+            self.last_used = None;
+        }
+    }
+
+    pub fn set_last_used(&mut self, name: impl Into<String>) {
+        let name = name.into();
+        if self.get(&name).is_some() {
+            self.last_used = Some(name);
+        }
     }
 }
 
@@ -247,9 +259,25 @@ mod tests {
     fn empty_list_without_kind_roundtrips() {
         let store = TargetListStore {
             lists: vec![TargetList::new("Flexible")],
+            last_used: None,
         };
         let encoded = toml::to_string(&store).unwrap();
         let decoded: TargetListStore = toml::from_str(&encoded).unwrap();
         assert_eq!(decoded, store);
+    }
+
+    #[test]
+    fn last_used_list_persists_and_clears_on_delete() {
+        let mut store = TargetListStore::default();
+        store.lists.push(TargetList::new("Barca Squad"));
+        store.set_last_used("Barca Squad");
+        assert_eq!(store.last_used.as_deref(), Some("Barca Squad"));
+
+        let text = toml::to_string_pretty(&store).unwrap();
+        let mut loaded: TargetListStore = toml::from_str(&text).unwrap();
+        assert_eq!(loaded.last_used.as_deref(), Some("Barca Squad"));
+
+        loaded.delete("barca squad");
+        assert_eq!(loaded.last_used, None);
     }
 }

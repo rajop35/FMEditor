@@ -319,6 +319,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     // Combo selection handler
     let active_cb = Rc::clone(&active_list_name);
+    let store_cb = Rc::clone(&store);
     let ub_cb = Rc::clone(&update_badge);
     let rm_cb = Rc::clone(&render_members);
     let syncing_cb = Rc::clone(&syncing_combo);
@@ -328,7 +329,11 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         }
         match combo.active_id().as_deref() {
             Some("__none__") | None => *active_cb.borrow_mut() = None,
-            Some(id) => *active_cb.borrow_mut() = Some(id.to_owned()),
+            Some(id) => {
+                *active_cb.borrow_mut() = Some(id.to_owned());
+                store_cb.borrow_mut().set_last_used(id.to_owned());
+                let _ = persist_store(&store_cb.borrow());
+            }
         }
         ub_cb();
         rm_cb();

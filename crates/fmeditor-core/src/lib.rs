@@ -4,6 +4,7 @@ pub mod export;
 pub mod filter;
 pub mod freeze;
 pub mod journal;
+pub mod leagues;
 pub mod mock;
 pub mod model;
 pub mod search;

@@ -7,10 +7,11 @@ use adw::prelude::*;
 use fmeditor_core::{
     backend::BackendMode,
     freeze::FreezeRule,
+    leagues::{classify_club_league, is_first_division_club, KNOWN_LEAGUES},
     model::{numeric_bounds, Entity, EntityId, EntityKind, FieldPath, FieldValue},
     search::SearchIndex,
 };
-use std::{cell::RefCell, collections::{BTreeMap, HashMap}, rc::Rc};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet, HashMap}, rc::Rc};
 
 const TECHNICAL_FIELDS: &[&str] = &[
     "attributes.technical.corners", "attributes.technical.crossing",
@@ -90,31 +91,70 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     controls.append(&count_lbl);
     page.append(&controls);
 
-    let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
-    paned.set_vexpand(true);
-    paned.set_position(360);
+    // Cascading League -> Club filter bar + one-click add-shown-squad to last-used list
+    let lc_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let league_lbl = gtk::Label::new(Some("LEAGUE"));
+    league_lbl.add_css_class("retro-section");
+    let league_combo = gtk::ComboBoxText::new();
+    league_combo.append(Some("__all__"), "ALL LEAGUES");
+    for league in KNOWN_LEAGUES {
+        league_combo.append(Some(league), league);
+    }
+    league_combo.set_active_id(Some("__all__"));
+
+    let club_lbl = gtk::Label::new(Some("CLUB"));
+    club_lbl.add_css_class("retro-section");
+    let club_combo = gtk::ComboBoxText::new();
+    club_combo.set_hexpand(true);
+
+    let add_shown_btn = gtk::Button::with_label("[⚡ ADD SHOWN TO LIST]");
+    add_shown_btn.add_css_class("retro-gold");
+    add_shown_btn.set_tooltip_text(Some("Add all currently listed players to your last-used Saved Target List"));
+
+    lc_bar.append(&league_lbl);
+    lc_bar.append(&league_combo);
+    lc_bar.append(&club_lbl);
+    lc_bar.append(&club_combo);
+    lc_bar.append(&add_shown_btn);
+    page.append(&lc_bar);
+
+    let syncing_clubs = Rc::new(std::cell::Cell::new(false));
+
+    // Fixed-split layout (replaces draggable GtkPaned slider so panes never overlap on mistouch).
+    let split_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    split_box.set_vexpand(true);
 
     let list = gtk::ListBox::new();
     list.add_css_class("retro-list");
     list.set_selection_mode(gtk::SelectionMode::Single);
     let list_scroll = gtk::ScrolledWindow::builder()
-        .min_content_width(300)
         .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .overlay_scrolling(false)
         .child(&list)
         .build();
-    paned.set_start_child(Some(&list_scroll));
+    list_scroll.set_placement(gtk::CornerType::TopRight);
+    list_scroll.set_size_request(410, -1);
+    split_box.append(&list_scroll);
 
-    let detail_holder = gtk::ScrolledWindow::builder().vexpand(true).build();
+    let sep = gtk::Separator::new(gtk::Orientation::Vertical);
+    split_box.append(&sep);
+
+    let detail_holder = gtk::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .build();
     let detail_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    detail_box.set_margin_start(14);
-    detail_box.set_margin_end(4);
+    detail_box.set_margin_start(6);
+    detail_box.set_margin_end(6);
     let placeholder = gtk::Label::new(Some("← Select a player from the squad roster to inspect & edit."));
     placeholder.add_css_class("retro-dim");
     placeholder.set_margin_top(40);
     detail_box.append(&placeholder);
     detail_holder.set_child(Some(&detail_box));
-    paned.set_end_child(Some(&detail_holder));
-    page.append(&paned);
+    split_box.append(&detail_holder);
+    page.append(&split_box);
 
     let init_players = state.backend().list_entities(EntityKind::Player).unwrap_or_default();
     let init_index = SearchIndex::build(&init_players);
@@ -131,28 +171,60 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let id_to_idx = Rc::clone(&id_to_idx);
         let filtered_ids = Rc::clone(&filtered_ids);
         let list = list.clone();
+        let list_scroll = list_scroll.clone();
         let search = search.clone();
         let quick_filter = quick_filter.clone();
+        let league_combo = league_combo.clone();
+        let club_combo = club_combo.clone();
         let count_lbl = count_lbl.clone();
         let state = state.clone();
         Rc::new(move || {
+            let saved_vscroll = list_scroll.vadjustment().value();
             let query = search.text().trim().to_owned();
             let mode = quick_filter.active_id().unwrap_or_else(|| "all".into());
+            let sel_league = league_combo.active_id().unwrap_or_else(|| "__all__".into());
+            let sel_club = club_combo.active_id().unwrap_or_else(|| "__all__".into());
             while let Some(child) = list.first_child() {
                 list.remove(&child);
             }
             let players_ref = all_players.borrow();
             let map_ref = id_to_idx.borrow();
-            let ordered_ids: Vec<EntityId> = if query.is_empty() {
+            let mut ordered_ids: Vec<EntityId> = if query.is_empty() {
                 players_ref.iter().map(|p| p.id).collect()
             } else {
-                search_index.borrow().search(&query, 2_000)
+                search_index.borrow().search(&query, 4_000)
             };
+            // Always sort displayed players by CA descending (tie-break PA descending) so top players stay on top.
+            if query.is_empty() {
+                ordered_ids.sort_by(|a, b| {
+                    let pa = map_ref.get(a).map(|&i| &players_ref[i]);
+                    let pb = map_ref.get(b).map(|&i| &players_ref[i]);
+                    let ca_a = pa.and_then(|p| p.field("attributes.ca")).and_then(FieldValue::as_f64).unwrap_or(0.0);
+                    let ca_b = pb.and_then(|p| p.field("attributes.ca")).and_then(FieldValue::as_f64).unwrap_or(0.0);
+                    ca_b.total_cmp(&ca_a).then_with(|| {
+                        let pot_a = pa.and_then(|p| p.field("attributes.pa")).and_then(FieldValue::as_f64).unwrap_or(0.0);
+                        let pot_b = pb.and_then(|p| p.field("attributes.pa")).and_then(FieldValue::as_f64).unwrap_or(0.0);
+                        pot_b.total_cmp(&pot_a)
+                    })
+                });
+            }
             let mut ids = Vec::new();
             let mut total_matched = 0usize;
             for pid in ordered_ids {
                 let Some(&idx) = map_ref.get(&pid) else { continue };
                 let player = &players_ref[idx];
+                if sel_league != "__all__" || sel_club != "__all__" {
+                    let cname = match player.field("club_name") {
+                        Some(FieldValue::String(s)) => s.as_str(),
+                        _ => "",
+                    };
+                    if sel_club != "__all__" && cname != sel_club.as_str() {
+                        continue;
+                    }
+                    if sel_league != "__all__" && classify_club_league(cname) != sel_league.as_str() {
+                        continue;
+                    }
+                }
                 let ok = match mode.as_str() {
                     "wonderkids" => {
                         player.field("age").and_then(FieldValue::as_f64).unwrap_or(99.0) <= 21.0
@@ -204,7 +276,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 let ca = player.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
                 let pa = player.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
                 row_box.append(&ca_pa_badge(ca, pa));
-                row_box.append(&saved_lists::add_to_list_button(player.id, &state));
+                let add_btn = saved_lists::add_to_list_button(player.id, &state);
+                add_btn.set_label("+");
+                row_box.append(&add_btn);
+                row_box.append(&saved_lists::quick_add_button(player.id, &state, true));
 
                 let list_row = gtk::ListBoxRow::new();
                 list_row.set_child(Some(&row_box));
@@ -216,6 +291,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 count_lbl.set_text(&format!("{} SHOWN", ids.len()));
             }
             *filtered_ids.borrow_mut() = ids;
+            // Restore scroll position on next GTK layout idle tick so list never jumps to the top.
+            if saved_vscroll > 0.0 {
+                let adj = list_scroll.vadjustment();
+                gtk::glib::idle_add_local_once(move || {
+                    let max_val = (adj.upper() - adj.page_size()).max(0.0);
+                    adj.set_value(saved_vscroll.min(max_val));
+                });
+            }
         })
     };
 
@@ -234,13 +317,84 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         })
     };
 
+    // Populate Club dropdown from loaded players for the selected League, sorted by popularity (top-5 squad CA sum).
+    let rebuild_club_combo: Rc<dyn Fn()> = {
+        let all_players = Rc::clone(&all_players);
+        let league_combo = league_combo.clone();
+        let club_combo = club_combo.clone();
+        let syncing = Rc::clone(&syncing_clubs);
+        Rc::new(move || {
+            syncing.set(true);
+            let prev = club_combo.active_id();
+            let sel_league = league_combo.active_id().unwrap_or_else(|| "__all__".into());
+            let mut club_cas: HashMap<String, Vec<f64>> = HashMap::new();
+            for p in all_players.borrow().iter() {
+                if let Some(FieldValue::String(cname)) = p.field("club_name") {
+                    if !cname.is_empty()
+                        && is_first_division_club(cname)
+                        && (sel_league == "__all__" || classify_club_league(cname) == sel_league.as_str())
+                    {
+                        let ca = p.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                        club_cas.entry(cname.clone()).or_default().push(ca);
+                    }
+                }
+            }
+            let mut ranked_clubs: Vec<(String, f64)> = club_cas
+                .into_iter()
+                .map(|(cname, mut cas)| {
+                    cas.sort_by(|a, b| b.total_cmp(a));
+                    let score: f64 = cas.into_iter().take(5).sum();
+                    (cname, score)
+                })
+                .collect();
+            ranked_clubs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+            let present: BTreeSet<&str> = ranked_clubs.iter().map(|(n, _)| n.as_str()).collect();
+            club_combo.remove_all();
+            club_combo.append(Some("__all__"), "ALL CLUBS");
+            for (cname, _score) in ranked_clubs.iter().take(300) {
+                club_combo.append(Some(cname), cname);
+            }
+            if let Some(prev_id) = prev {
+                if prev_id == "__all__" || present.contains(prev_id.as_str()) {
+                    club_combo.set_active_id(Some(&prev_id));
+                } else {
+                    club_combo.set_active_id(Some("__all__"));
+                }
+            } else {
+                club_combo.set_active_id(Some("__all__"));
+            }
+            syncing.set(false);
+        })
+    };
+
     // Initial render
+    rebuild_club_combo();
     render_list();
 
     let rl_search = Rc::clone(&render_list);
     search.connect_search_changed(move |_| rl_search());
     let rl_filter = Rc::clone(&render_list);
     quick_filter.connect_changed(move |_| rl_filter());
+    let rcc_league = Rc::clone(&rebuild_club_combo);
+    let rl_league = Rc::clone(&render_list);
+    league_combo.connect_changed(move |_| {
+        rcc_league();
+        rl_league();
+    });
+    let rl_club = Rc::clone(&render_list);
+    let sync_club_cb = Rc::clone(&syncing_clubs);
+    club_combo.connect_changed(move |_| {
+        if !sync_club_cb.get() {
+            rl_club();
+        }
+    });
+    let st_add_all = state.clone();
+    let fids_add_all = Rc::clone(&filtered_ids);
+    add_shown_btn.connect_clicked(move |_| {
+        let ids = fids_add_all.borrow().clone();
+        saved_lists::quick_add_many(&ids, &st_add_all);
+    });
 
     let sel_id_cb = Rc::clone(&selected_id);
     let filt_cb = Rc::clone(&filtered_ids);
@@ -272,6 +426,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 *map_ref.borrow_mut() = fresh.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
             }
             *all_ref.borrow_mut() = fresh;
+            if needs_rebuild {
+                rebuild_club_combo();
+            }
             rl_ref();
             if let Some(id) = *sel_ref.borrow() {
                 rd_ref(id);
@@ -298,6 +455,7 @@ fn populate_player_detail(container: &gtk::Box, player: &Entity, state: &AppStat
     top_row.append(&chip(&format!("PA {pa:.0}"), "chip-ok"));
     top_row.append(&chip(&format!("RCA {rca:.0}"), "attr-mid"));
     top_row.append(&saved_lists::add_to_list_button(player.id, state));
+    top_row.append(&saved_lists::quick_add_button(player.id, state, false));
     header_card.append(&top_row);
 
     let meta_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);

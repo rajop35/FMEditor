@@ -465,20 +465,23 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         if ca > 200 || pa > 200 || (ca == 0 && pa == 0) {
             continue;
         }
-        let raw_name = read_fm_string(pid, slice_u64(&buf, 0x2C8), &mut name_memo)
-            .or_else(|| {
-                let f = read_sub_name(pid, slice_u64(&buf, 0x2D8), &mut name_memo).unwrap_or_default();
-                let l = read_sub_name(pid, slice_u64(&buf, 0x2E0), &mut name_memo).unwrap_or_default();
-                let both = format!("{f} {l}").trim().to_owned();
-                (!both.is_empty()).then_some(both)
-            })
-            .or_else(|| read_fm_string(pid, slice_u64(&buf, 0x3C0), &mut name_memo))
+        // Prefer short EA/eFootball-style display name from sub-records (e.g. "Harry Kane", "Lamine Yamal")
+        // over full legal birth name in p_name (+0x2C8, e.g. "Harry Edward Kane").
+        let short_name = {
+            let f = read_sub_name(pid, slice_u64(&buf, 0x2D8), &mut name_memo).unwrap_or_default();
+            let l = read_sub_name(pid, slice_u64(&buf, 0x2E0), &mut name_memo).unwrap_or_default();
+            let both = format!("{f} {l}").trim().to_owned();
+            (!both.is_empty()).then_some(both)
+        };
+        let raw_name = short_name
+            .or_else(|| read_fm_string(pid, slice_u64(&buf, 0x2C8), &mut name_memo))
             .or_else(|| {
                 let f = read_sub_name(pid, slice_u64(&buf, 0x3D0), &mut name_memo).unwrap_or_default();
                 let l = read_sub_name(pid, slice_u64(&buf, 0x3D8), &mut name_memo).unwrap_or_default();
                 let both = format!("{f} {l}").trim().to_owned();
                 (!both.is_empty()).then_some(both)
-            });
+            })
+            .or_else(|| read_fm_string(pid, slice_u64(&buf, 0x3C0), &mut name_memo));
         let Some(base_name) = raw_name else { continue };
 
         let team_ptr = slice_u64(&buf, 0x130);
@@ -568,12 +571,13 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             continue;
         }
         let Ok(buf) = read_memory(pid, ptr, STAFF_STRUCT_SIZE) else { continue };
-        let name = read_fm_string(pid, slice_u64(&buf, 0x140), &mut name_memo).or_else(|| {
+        let short_staff_name = {
             let f = read_sub_name(pid, slice_u64(&buf, 0x150), &mut name_memo).unwrap_or_default();
             let l = read_sub_name(pid, slice_u64(&buf, 0x158), &mut name_memo).unwrap_or_default();
             let both = format!("{f} {l}").trim().to_owned();
             (!both.is_empty()).then_some(both)
-        });
+        };
+        let name = short_staff_name.or_else(|| read_fm_string(pid, slice_u64(&buf, 0x140), &mut name_memo));
         let Some(name) = name else { continue };
 
         let id = EntityId(TAG_STAFF | (idx as u32));

@@ -158,6 +158,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 };
                 row.append(&chip(&role.to_uppercase(), if role == "Manager" { "chip-gold" } else { "chip-ok" }));
                 row.append(&saved_lists::add_to_list_button(s.id, &state));
+                row.append(&saved_lists::quick_add_button(s.id, &state, true));
                 let lr = gtk::ListBoxRow::new();
                 lr.set_child(Some(&row));
                 list.append(&lr);
@@ -234,6 +235,7 @@ fn populate_staff_detail(container: &gtk::Box, staff: &Entity, state: &AppState)
     banner.append(&title);
     banner.append(&chip(&role.to_uppercase(), "chip-gold"));
     banner.append(&saved_lists::add_to_list_button(staff.id, state));
+    banner.append(&saved_lists::quick_add_button(staff.id, state, false));
     container.append(&banner);
     attribute_toolbar::append(container, staff, state);
 

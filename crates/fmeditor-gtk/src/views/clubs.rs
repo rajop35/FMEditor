@@ -5,6 +5,7 @@ use crate::{
 };
 use adw::prelude::*;
 use fmeditor_core::{
+    leagues::is_first_division_club,
     model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
     search::SearchIndex,
 };
@@ -15,30 +16,38 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     search.set_placeholder_text(Some("Search club name (e.g. Barcelona, Arsenal, Bayern)…"));
     page.append(&search);
 
-    let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
-    paned.set_vexpand(true);
-    paned.set_position(300);
+    // Fixed-split layout (no accidental slider drags/overlapping)
+    let split_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    split_box.set_vexpand(true);
 
     let list = gtk::ListBox::new();
     list.add_css_class("retro-list");
     list.set_selection_mode(gtk::SelectionMode::Single);
     let list_scroll = gtk::ScrolledWindow::builder()
-        .min_content_width(250)
         .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .overlay_scrolling(false)
         .child(&list)
         .build();
-    paned.set_start_child(Some(&list_scroll));
+    list_scroll.set_placement(gtk::CornerType::TopRight);
+    list_scroll.set_size_request(360, -1);
+    split_box.append(&list_scroll);
+    split_box.append(&gtk::Separator::new(gtk::Orientation::Vertical));
 
-    let detail_scroll = gtk::ScrolledWindow::builder().vexpand(true).build();
+    let detail_scroll = gtk::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .build();
     let detail_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    detail_box.set_margin_start(14);
+    detail_box.set_margin_start(6);
+    detail_box.set_margin_end(6);
     let placeholder = gtk::Label::new(Some("← Select a club to edit finances, facilities, stadium, kits & squad."));
     placeholder.add_css_class("retro-dim");
     placeholder.set_margin_top(40);
     detail_box.append(&placeholder);
     detail_scroll.set_child(Some(&detail_box));
-    paned.set_end_child(Some(&detail_scroll));
-    page.append(&paned);
+    split_box.append(&detail_scroll);
+    page.append(&split_box);
 
     let init_clubs = state.backend().list_entities(EntityKind::Club).unwrap_or_default();
     let init_idx = SearchIndex::build(&init_clubs);
@@ -64,11 +73,17 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             }
             let clubs_ref = clubs.borrow();
             let map_ref = id_to_idx.borrow();
-            let ordered = search_index.borrow().search(&q, 250);
-            let mut ids = Vec::with_capacity(ordered.len());
+            let ordered = search_index.borrow().search(&q, 500);
+            let mut ids = Vec::with_capacity(250);
             for cid in ordered {
                 let Some(&idx) = map_ref.get(&cid) else { continue };
                 let club = &clubs_ref[idx];
+                if !is_first_division_club(&club.name) {
+                    continue;
+                }
+                if ids.len() >= 250 {
+                    break;
+                }
                 ids.push(club.id);
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 let left = gtk::Box::new(gtk::Orientation::Vertical, 1);
@@ -87,6 +102,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     row.append(&chip("SUGAR", "chip-gold"));
                 }
                 row.append(&saved_lists::add_to_list_button(club.id, &state));
+                row.append(&saved_lists::quick_add_button(club.id, &state, true));
                 let list_row = gtk::ListBoxRow::new();
                 list_row.set_child(Some(&row));
                 list.append(&list_row);
@@ -163,6 +179,7 @@ fn populate_club_detail(container: &gtk::Box, club: &Entity, state: &AppState) {
         banner.append(&chip("SUGAR DADDY", "chip-ok"));
     }
     banner.append(&saved_lists::add_to_list_button(club.id, state));
+    banner.append(&saved_lists::quick_add_button(club.id, state, false));
     container.append(&banner);
 
     let notebook = gtk::Notebook::new();
