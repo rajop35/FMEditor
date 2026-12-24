@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "value", rename_all = "snake_case")]
 pub enum BulkOp {
-    Set(FieldValue), Add(f64), Sub(f64), Multiply(f64), Percent(f64),
+    Set(FieldValue), SetBool(bool), Add(f64), Sub(f64), Multiply(f64), Percent(f64),
     Floor(f64), Cap(f64), Clamp { min: f64, max: f64 }, Randomize { min: f64, max: f64, seed: u64 },
     ExtendContractYears(u8), TransferToClub(u32), AddTraits(Vec<String>), RemoveTraits(Vec<String>),
     HealInjury, ClearBan, MaxMoraleAndFitness,
@@ -58,6 +58,10 @@ fn transform(old: &FieldValue, field: &FieldPath, op: &BulkOp, entity_id: Entity
                 return Some((value.with_numeric(bounded)?, bounded != number));
             }
             return Some((value.clone(), false));
+        }
+        BulkOp::SetBool(flag) => {
+            if !matches!(old, FieldValue::Bool(_)) { return None; }
+            return Some((FieldValue::Bool(*flag), false));
         }
         BulkOp::Add(v) => numeric? + v,
         BulkOp::Sub(v) => numeric? - v,

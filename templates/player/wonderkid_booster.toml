@@ -1,19 +1,34 @@
 name = "Wonderkid Booster"
 kind = "player"
-description = "Raises young-player attributes without inventing memory addresses."
+description = "Raises young-player PA/CA and key development traits without lowering stronger stats."
 variables = ["amount"]
 
 [[rules]]
 field = "attributes.ca"
 mode = "delta"
-value = { type = "u8", value = 2 }
+value = { type = "u8", value = 5 }
 
 [[rules]]
 field = "attributes.pa"
 mode = "floor"
-value = { type = "u8", value = 18 }
+value = { type = "u8", value = 180 }
 
 [[rules]]
-field = "attributes.technical.finishing"
-mode = "delta"
-value = { type = "u8", value = 2 }
+field = "attributes.mental.determination"
+mode = "floor"
+value = { type = "u8", value = 16 }
+
+[[rules]]
+field = "attributes.hidden.professionalism"
+mode = "floor"
+value = { type = "u8", value = 16 }
+
+[[rules]]
+field = "attributes.hidden.ambition"
+mode = "floor"
+value = { type = "u8", value = 15 }
+
+[[rules]]
+field = "attributes.physical.natural_fitness"
+mode = "floor"
+value = { type = "u8", value = 15 }

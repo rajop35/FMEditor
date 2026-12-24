@@ -1,14 +1,29 @@
 name = "Tycoon Takeover"
 kind = "club"
-description = "Demo club financial uplift template."
-variables = ["amount"]
+description = "Major cash injection, transfer/wage budget uplift, and sugar daddy flag."
+variables = []
 
 [[rules]]
 field = "finances.balance"
 mode = "delta"
-value = { type = "i64", value = 50000000 }
+value = { type = "i64", value = 100000000 }
 
 [[rules]]
 field = "finances.transfer_budget"
 mode = "floor"
-value = { type = "i64", value = 25000000 }
+value = { type = "i64", value = 75000000 }
+
+[[rules]]
+field = "finances.wage_budget"
+mode = "floor"
+value = { type = "i64", value = 5000000 }
+
+[[rules]]
+field = "finances.sugar_daddy"
+mode = "set"
+value = { type = "bool", value = true }
+
+[[rules]]
+field = "reputation"
+mode = "floor"
+value = { type = "i32", value = 8500 }

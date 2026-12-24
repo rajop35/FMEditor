@@ -1,5 +1,9 @@
-use crate::model::{numeric_bounds, Entity, EntityKind, FieldPath, FieldValue};
+use crate::{
+    bulk::{BulkDiffEntry, BulkDiffPreview, DiffStatus},
+    model::{numeric_bounds, Entity, EntityKind, FieldPath, FieldValue},
+};
 use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,7 +39,7 @@ impl EditTemplate {
         if entity.kind != self.kind { return Vec::new(); }
         self.rules.iter().filter_map(|rule| {
             if let Some(position) = &rule.position_filter {
-                if entity.field(position).and_then(FieldValue::as_f64).unwrap_or_default() <= 0.0 { return None; }
+                if entity.field(position).and_then(FieldValue::as_f64).unwrap_or_default() < 10.0 { return None; }
             }
             let current = entity.fields.get(&rule.field)?;
             let value = replace_variables(&rule.value, vars);
@@ -56,6 +60,144 @@ impl EditTemplate {
             Some((rule.field.clone(), next))
         }).collect()
     }
+
+    pub fn preview(&self, entities: &[Entity], vars: &[(&str, &str)]) -> BulkDiffPreview {
+        let mut preview = BulkDiffPreview::default();
+        for entity in entities {
+            if entity.kind != self.kind {
+                continue;
+            }
+            for rule in &self.rules {
+                if let Some(position) = &rule.position_filter {
+                    if entity.field(position).and_then(FieldValue::as_f64).unwrap_or_default() < 10.0 {
+                        continue;
+                    }
+                }
+                let Some(old) = entity.fields.get(&rule.field).cloned() else {
+                    preview.warnings.push(format!("{}: missing {}", entity.name, rule.field));
+                    preview.entries.push(BulkDiffEntry {
+                        entity_id: entity.id,
+                        entity_name: entity.name.clone(),
+                        field: rule.field.clone(),
+                        old: None,
+                        new: None,
+                        status: DiffStatus::Skipped,
+                        warning: Some("field is absent".into()),
+                    });
+                    continue;
+                };
+                let value = replace_variables(&rule.value, vars);
+                let result = match rule.mode {
+                    TemplateMode::Set if std::mem::discriminant(&old) == std::mem::discriminant(&value) => {
+                        if let (Some(number), Some((min, max))) = (value.as_f64(), numeric_bounds(&rule.field)) {
+                            let bounded = number.clamp(min, max);
+                            value.with_numeric(bounded).map(|v| (v, bounded != number))
+                        } else {
+                            Some((value, false))
+                        }
+                    }
+                    TemplateMode::Set if old.as_f64().is_some() => value_number(&value).and_then(|n| {
+                        let bounded = numeric_bounds(&rule.field).map_or(n, |(min, max)| n.clamp(min, max));
+                        old.with_numeric(bounded).map(|v| (v, bounded != n))
+                    }),
+                    TemplateMode::Set => None,
+                    TemplateMode::Floor => old.as_f64().zip(value_number(&value)).and_then(|(c, v)| {
+                        let raw = v.max(c);
+                        let bounded = numeric_bounds(&rule.field).map_or(raw, |(min, max)| raw.clamp(min, max));
+                        old.with_numeric(bounded).map(|n| (n, bounded != raw))
+                    }),
+                    TemplateMode::Cap => old.as_f64().zip(value_number(&value)).and_then(|(c, v)| {
+                        let raw = v.min(c);
+                        let bounded = numeric_bounds(&rule.field).map_or(raw, |(min, max)| raw.clamp(min, max));
+                        old.with_numeric(bounded).map(|n| (n, bounded != raw))
+                    }),
+                    TemplateMode::Delta => old.as_f64().zip(value_number(&value)).and_then(|(c, v)| {
+                        let raw = c + v;
+                        let bounded = numeric_bounds(&rule.field).map_or(raw, |(min, max)| raw.clamp(min, max));
+                        old.with_numeric(bounded).map(|n| (n, bounded != raw))
+                    }),
+                    TemplateMode::Percent => old.as_f64().zip(value_number(&value)).and_then(|(c, v)| {
+                        let raw = c * (1.0 + v / 100.0);
+                        let bounded = numeric_bounds(&rule.field).map_or(raw, |(min, max)| raw.clamp(min, max));
+                        old.with_numeric(bounded).map(|n| (n, bounded != raw))
+                    }),
+                };
+                match result {
+                    Some((new, clamped)) => {
+                        let status = if new == old { DiffStatus::Unchanged } else if clamped { DiffStatus::Clamped } else { DiffStatus::Changed };
+                        preview.entries.push(BulkDiffEntry {
+                            entity_id: entity.id,
+                            entity_name: entity.name.clone(),
+                            field: rule.field.clone(),
+                            old: Some(old),
+                            new: Some(new),
+                            status,
+                            warning: None,
+                        });
+                    }
+                    None => {
+                        preview.warnings.push(format!("{}: incompatible rule for {}", entity.name, rule.field));
+                        preview.entries.push(BulkDiffEntry {
+                            entity_id: entity.id,
+                            entity_name: entity.name.clone(),
+                            field: rule.field.clone(),
+                            old: Some(old),
+                            new: None,
+                            status: DiffStatus::Skipped,
+                            warning: Some("incompatible rule".into()),
+                        });
+                    }
+                }
+            }
+        }
+        preview
+    }
+}
+
+pub fn user_templates_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|p| p.join("fmeditor/templates"))
+}
+
+pub fn save_user_template(template: &EditTemplate) -> anyhow::Result<PathBuf> {
+    let dir = user_templates_dir().ok_or_else(|| anyhow::anyhow!("no user config directory available"))?;
+    let sub = match template.kind {
+        EntityKind::Player => "player",
+        EntityKind::Staff => "staff",
+        EntityKind::Club => "club",
+    };
+    let target_dir = dir.join(sub);
+    fs::create_dir_all(&target_dir)?;
+    let slug: String = template
+        .name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let path = target_dir.join(format!("{}.toml", slug.trim_matches('_')));
+    fs::write(&path, template.to_toml()?)?;
+    Ok(path)
+}
+
+pub fn load_user_templates() -> Vec<(PathBuf, EditTemplate)> {
+    let Some(root) = user_templates_dir() else { return Vec::new(); };
+    let mut loaded = Vec::new();
+    for sub in ["player", "staff", "club", ""] {
+        let dir = if sub.is_empty() { root.clone() } else { root.join(sub) };
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(text) = fs::read_to_string(&path) else { continue };
+            let parsed = match path.extension().and_then(|e| e.to_str()) {
+                Some("toml") => EditTemplate::from_toml(&text).ok(),
+                Some("json") => EditTemplate::from_json(&text).ok(),
+                _ => None,
+            };
+            if let Some(tpl) = parsed {
+                loaded.push((path, tpl));
+            }
+        }
+    }
+    loaded
 }
 
 fn replace_variables(value: &FieldValue, vars: &[(&str, &str)]) -> FieldValue {

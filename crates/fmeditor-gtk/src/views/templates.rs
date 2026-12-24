@@ -1,0 +1,955 @@
+use crate::{
+    widgets::{chip, pretty_field, section_label, show_diff_dialog},
+    AppState,
+};
+use adw::prelude::*;
+use fmeditor_core::{
+    bulk::transaction_from_preview,
+    model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
+    search::{fold_ascii, SearchIndex},
+    target_list::{default_target_lists_path, TargetList, TargetListStore},
+    template::{capture_template_from_entity, load_user_templates, save_user_template, EditTemplate},
+};
+use std::{cell::RefCell, collections::{BTreeSet, HashMap}, rc::Rc};
+
+fn matches_comma_query(name: &str, raw_query: &str) -> bool {
+    let terms: Vec<String> = raw_query
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(fold_ascii)
+        .collect();
+    if terms.is_empty() {
+        return true;
+    }
+    let folded_name = fold_ascii(name);
+    terms.iter().any(|term| folded_name.contains(term))
+}
+
+fn persist_store(store: &TargetListStore) -> Option<String> {
+    let path = default_target_lists_path()?;
+    store.save(&path).err().map(|e| format!("could not save target lists: {e}"))
+}
+
+pub fn build(page: &gtk::Box, state: &AppState) {
+    let initial_store = default_target_lists_path()
+        .and_then(|p| TargetListStore::load(&p).ok())
+        .unwrap_or_default();
+    let store: Rc<RefCell<TargetListStore>> = Rc::new(RefCell::new(initial_store));
+    let active_list_name: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let syncing_combo: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(false));
+    let pinned_targets: Rc<RefCell<BTreeSet<EntityId>>> = Rc::new(RefCell::new(BTreeSet::new()));
+    let pinned_kind: Rc<RefCell<Option<EntityKind>>> = Rc::new(RefCell::new(None));
+
+    // =========================================================================
+    // Saved Target Lists Panel (Create, Add/Remove Members, Activate, Delete)
+    // =========================================================================
+    let list_panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    list_panel.add_css_class("retro-panel");
+    list_panel.append(&section_label("Saved Target Lists (Persistent Shortlists for Templates)"));
+
+    let list_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let list_combo = gtk::ComboBoxText::new();
+    list_combo.set_hexpand(true);
+
+    let new_name_entry = gtk::Entry::new();
+    new_name_entry.set_placeholder_text(Some("New list name (e.g. Spain Giants)"));
+    new_name_entry.set_hexpand(true);
+
+    let new_kind_combo = gtk::ComboBoxText::new();
+    for (id, label) in [("club", "CLUBS"), ("player", "PLAYERS"), ("staff", "STAFF")] {
+        new_kind_combo.append(Some(id), label);
+    }
+    new_kind_combo.set_active_id(Some("club"));
+
+    let create_list_btn = gtk::Button::with_label("[+ NEW LIST]");
+    create_list_btn.add_css_class("retro-accent");
+
+    let add_members_btn = gtk::Button::with_label("[+ ADD ITEMS]");
+    add_members_btn.add_css_class("retro-gold");
+
+    let clear_list_btn = gtk::Button::with_label("[CLEAR ITEMS]");
+    let delete_list_btn = gtk::Button::with_label("[DELETE LIST]");
+    delete_list_btn.add_css_class("retro-danger");
+
+    list_bar.append(&list_combo);
+    list_bar.append(&add_members_btn);
+    list_bar.append(&clear_list_btn);
+    list_bar.append(&delete_list_btn);
+    list_panel.append(&list_bar);
+
+    let create_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    create_row.append(&new_name_entry);
+    create_row.append(&new_kind_combo);
+    create_row.append(&create_list_btn);
+    list_panel.append(&create_row);
+
+    let members_wrap = gtk::FlowBox::new();
+    members_wrap.set_selection_mode(gtk::SelectionMode::None);
+    members_wrap.set_row_spacing(4);
+    members_wrap.set_column_spacing(6);
+    list_panel.append(&members_wrap);
+    page.append(&list_panel);
+
+    // =========================================================================
+    // Quick Filter / Ad-Hoc Controls
+    // =========================================================================
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let filter_entry = gtk::Entry::new();
+    filter_entry.set_hexpand(true);
+    filter_entry.set_placeholder_text(Some(
+        "Fallback comma filter (e.g. barcelona, atletico) when no list is active…",
+    ));
+    let selected_badge = gtk::Label::new(Some("FILTER MODE"));
+    selected_badge.add_css_class("chip");
+    selected_badge.add_css_class("attr-mid");
+    let use_filter_btn = gtk::Button::with_label("[FILTER MODE]");
+    let capture_btn = gtk::Button::with_label("[CAPTURE #1]");
+    let reload_btn = gtk::Button::with_label("[RELOAD]");
+    controls.append(&filter_entry);
+    controls.append(&selected_badge);
+    controls.append(&use_filter_btn);
+    controls.append(&capture_btn);
+    controls.append(&reload_btn);
+    page.append(&controls);
+
+    // Live instant suggestion bar (Clubs / Players / Staff — fuzzy + phonetic!)
+    let suggestions_bar = gtk::FlowBox::new();
+    suggestions_bar.set_selection_mode(gtk::SelectionMode::None);
+    suggestions_bar.set_row_spacing(4);
+    suggestions_bar.set_column_spacing(6);
+    page.append(&suggestions_bar);
+
+    // Cached combined fuzzy index for instant club/player/staff suggestions
+    let build_suggest_cache = |st: &AppState| {
+        let mut all = Vec::new();
+        for kind in [EntityKind::Club, EntityKind::Player, EntityKind::Staff] {
+            if let Ok(mut list) = st.backend().list_entities(kind) {
+                all.append(&mut list);
+            }
+        }
+        let idx = SearchIndex::build(&all);
+        let map: HashMap<EntityId, usize> = all.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+        (all, idx, map)
+    };
+    let suggest_cache = Rc::new(RefCell::new(build_suggest_cache(state)));
+    let st_sug_ref = state.clone();
+    let cache_sug_ref = Rc::clone(&suggest_cache);
+    state.on_refresh(move || {
+        let club_len = st_sug_ref.backend().list_entities(EntityKind::Club).map(|v| v.len()).unwrap_or(0);
+        let player_len = st_sug_ref.backend().list_entities(EntityKind::Player).map(|v| v.len()).unwrap_or(0);
+        let staff_len = st_sug_ref.backend().list_entities(EntityKind::Staff).map(|v| v.len()).unwrap_or(0);
+        let cur_len = cache_sug_ref.borrow().0.len();
+        if cur_len != club_len + player_len + staff_len {
+            *cache_sug_ref.borrow_mut() = build_suggest_cache(&st_sug_ref);
+        }
+    });
+
+    // Template Cards Scroll
+    let scroll = gtk::ScrolledWindow::builder().vexpand(true).build();
+    let list_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    scroll.set_child(Some(&list_box));
+    page.append(&scroll);
+
+    let status = gtk::Label::new(Some(
+        "Create a Saved Target List above to reuse exact clubs/players/staff across sessions.",
+    ));
+    status.add_css_class("retro-mono");
+    status.set_xalign(0.0);
+    page.append(&status);
+
+    let update_badge: Rc<dyn Fn()> = {
+        let active_list_name = Rc::clone(&active_list_name);
+        let store = Rc::clone(&store);
+        let selected_badge = selected_badge.clone();
+        let add_members_btn = add_members_btn.clone();
+        let clear_list_btn = clear_list_btn.clone();
+        let delete_list_btn = delete_list_btn.clone();
+        Rc::new(move || {
+            selected_badge.remove_css_class("chip-ok");
+            selected_badge.remove_css_class("attr-mid");
+            let active = active_list_name.borrow().clone();
+            let has_list = active.is_some();
+            add_members_btn.set_sensitive(has_list);
+            clear_list_btn.set_sensitive(has_list);
+            delete_list_btn.set_sensitive(has_list);
+            if let Some(name) = active {
+                if let Some(list) = store.borrow().get(&name) {
+                    selected_badge.set_text(&format!(
+                        "LIST: {} ({} {})",
+                        list.name,
+                        list.entries.len(),
+                        list.kind.map(|kind| format!("{kind:?}")).unwrap_or_else(|| "ANY".into())
+                    ));
+                    selected_badge.add_css_class("chip-ok");
+                    return;
+                }
+            }
+            selected_badge.set_text("FILTER MODE");
+            selected_badge.add_css_class("attr-mid");
+        })
+    };
+
+    let render_members: Rc<dyn Fn()>;
+    let render_combo: Rc<dyn Fn()> = {
+        let store = Rc::clone(&store);
+        let list_combo = list_combo.clone();
+        let active_list_name = Rc::clone(&active_list_name);
+        let syncing_combo = Rc::clone(&syncing_combo);
+        Rc::new(move || {
+            syncing_combo.set(true);
+            list_combo.remove_all();
+            list_combo.append(Some("__none__"), "— No list selected (Filter mode) —");
+            for l in &store.borrow().lists {
+                list_combo.append(
+                    Some(&l.name),
+                    &format!(
+                        "{} ({} • {})",
+                        l.name,
+                        l.entries.len(),
+                        l.kind.map(|kind| format!("{kind:?}")).unwrap_or_else(|| "ANY".into())
+                    ),
+                );
+            }
+            match active_list_name.borrow().as_deref() {
+                Some(name) => list_combo.set_active_id(Some(name)),
+                None => list_combo.set_active_id(Some("__none__")),
+            };
+            syncing_combo.set(false);
+        })
+    };
+
+    // Use a RefCell to break self-reference for member remove button callback
+    let render_members_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    render_members = {
+        let members_wrap = members_wrap.clone();
+        let store = Rc::clone(&store);
+        let active_list_name = Rc::clone(&active_list_name);
+        let update_badge = Rc::clone(&update_badge);
+        let render_combo = Rc::clone(&render_combo);
+        let slot = Rc::clone(&render_members_slot);
+        let status = status.clone();
+        Rc::new(move || {
+            while let Some(c) = members_wrap.first_child() {
+                members_wrap.remove(&c);
+            }
+            let Some(active) = active_list_name.borrow().clone() else {
+                let lbl = gtk::Label::new(Some("No saved list active — using comma filter box below."));
+                lbl.add_css_class("retro-dim");
+                members_wrap.insert(&lbl, -1);
+                return;
+            };
+            let entries = store
+                .borrow()
+                .get(&active)
+                .map(|l| l.entries.clone())
+                .unwrap_or_default();
+            if entries.is_empty() {
+                let lbl = gtk::Label::new(Some("This list is empty — click [+ ADD ITEMS] to add clubs/players/staff."));
+                lbl.add_css_class("retro-dim");
+                members_wrap.insert(&lbl, -1);
+                return;
+            }
+            for entry in entries {
+                let pill = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                pill.add_css_class("attr-row");
+                let nm = gtk::Label::new(Some(&entry.name));
+                nm.add_css_class("retro-mono");
+                let rm = gtk::Button::with_label("×");
+                rm.set_tooltip_text(Some("Remove from list"));
+                let store_rm = Rc::clone(&store);
+                let active_rm = active.clone();
+                let entry_name = entry.name.clone();
+                let ub_rm = Rc::clone(&update_badge);
+                let rc_rm = Rc::clone(&render_combo);
+                let slot_rm = Rc::clone(&slot);
+                let st_rm = status.clone();
+                rm.connect_clicked(move |_| {
+                    if let Some(list) = store_rm.borrow_mut().get_mut(&active_rm) {
+                        list.remove_by_name(&entry_name);
+                    }
+                    let _ = persist_store(&store_rm.borrow());
+                    st_rm.set_text(&format!("Removed '{entry_name}' from '{active_rm}'."));
+                    ub_rm();
+                    rc_rm();
+                    if let Some(f) = slot_rm.borrow().as_ref() {
+                        f();
+                    }
+                });
+                pill.append(&nm);
+                pill.append(&rm);
+                members_wrap.insert(&pill, -1);
+            }
+        })
+    };
+    *render_members_slot.borrow_mut() = Some(Rc::clone(&render_members));
+
+    render_combo();
+    update_badge();
+    render_members();
+
+    let store_refresh = Rc::clone(&store);
+    let combo_refresh = Rc::clone(&render_combo);
+    let badge_refresh = Rc::clone(&update_badge);
+    let members_refresh = Rc::clone(&render_members);
+    let status_refresh = status.clone();
+    state.on_refresh(move || {
+        let Some(path) = default_target_lists_path() else {
+            status_refresh.set_text("[ERR] Could not locate the target-list configuration directory.");
+            return;
+        };
+        match TargetListStore::load(&path) {
+            Ok(fresh) => {
+                *store_refresh.borrow_mut() = fresh;
+                combo_refresh();
+                badge_refresh();
+                members_refresh();
+            }
+            Err(err) => status_refresh.set_text(&format!("[ERR] Could not reload saved target lists: {err}")),
+        }
+    });
+
+    // Combo selection handler
+    let active_cb = Rc::clone(&active_list_name);
+    let ub_cb = Rc::clone(&update_badge);
+    let rm_cb = Rc::clone(&render_members);
+    let syncing_cb = Rc::clone(&syncing_combo);
+    list_combo.connect_changed(move |combo| {
+        if syncing_cb.get() {
+            return;
+        }
+        match combo.active_id().as_deref() {
+            Some("__none__") | None => *active_cb.borrow_mut() = None,
+            Some(id) => *active_cb.borrow_mut() = Some(id.to_owned()),
+        }
+        ub_cb();
+        rm_cb();
+    });
+
+    // Create new list
+    let store_new = Rc::clone(&store);
+    let active_new = Rc::clone(&active_list_name);
+    let entry_new = new_name_entry;
+    let kind_new = new_kind_combo;
+    let rc_new = Rc::clone(&render_combo);
+    let ub_new = Rc::clone(&update_badge);
+    let rm_new = Rc::clone(&render_members);
+    let status_new = status.clone();
+    create_list_btn.connect_clicked(move |_| {
+        let name = entry_new.text().trim().to_owned();
+        if name.is_empty() {
+            status_new.set_text("[ERR] Enter a list name first.");
+            return;
+        }
+        let kind = match kind_new.active_id().as_deref() {
+            Some("player") => EntityKind::Player,
+            Some("staff") => EntityKind::Staff,
+            _ => EntityKind::Club,
+        };
+        if store_new.borrow().get(&name).is_some() {
+            status_new.set_text(&format!("[ERR] A list named '{name}' already exists."));
+            return;
+        }
+        store_new.borrow_mut().lists.push(TargetList::with_kind(name.clone(), kind));
+        let warn = persist_store(&store_new.borrow());
+        *active_new.borrow_mut() = Some(name.clone());
+        entry_new.set_text("");
+        rc_new();
+        ub_new();
+        rm_new();
+        status_new.set_text(&match warn {
+            Some(w) => format!("Created list '{name}' ({w})"),
+            None => format!("[SAVED] Created list '{name}' — click [+ ADD ITEMS] to populate it."),
+        });
+    });
+
+    // Add items to active list via checkbox picker
+    let st_add = state.clone();
+    let store_add = Rc::clone(&store);
+    let active_add = Rc::clone(&active_list_name);
+    let rc_add = Rc::clone(&render_combo);
+    let ub_add = Rc::clone(&update_badge);
+    let rm_add = Rc::clone(&render_members);
+    let status_add = status.clone();
+    add_members_btn.connect_clicked(move |_| {
+        let Some(name) = active_add.borrow().clone() else { return };
+        let Some((kind, locked)) = store_add.borrow().get(&name).map(|l| (l.kind, !l.entries.is_empty())) else {
+            return;
+        };
+        show_add_items_picker(
+            &st_add,
+            name,
+            kind,
+            locked,
+            Rc::clone(&store_add),
+            Rc::clone(&rc_add),
+            Rc::clone(&ub_add),
+            Rc::clone(&rm_add),
+            status_add.clone(),
+        );
+    });
+
+    // Clear items in active list
+    let store_clr = Rc::clone(&store);
+    let active_clr = Rc::clone(&active_list_name);
+    let rc_clr = Rc::clone(&render_combo);
+    let ub_clr = Rc::clone(&update_badge);
+    let rm_clr = Rc::clone(&render_members);
+    let status_clr = status.clone();
+    clear_list_btn.connect_clicked(move |_| {
+        let Some(name) = active_clr.borrow().clone() else { return };
+        if let Some(list) = store_clr.borrow_mut().get_mut(&name) {
+            list.clear_entries();
+        }
+        let _ = persist_store(&store_clr.borrow());
+        rc_clr();
+        ub_clr();
+        rm_clr();
+        status_clr.set_text(&format!("Cleared all items from '{name}'."));
+    });
+
+    // Delete active list completely
+    let store_del = Rc::clone(&store);
+    let active_del = Rc::clone(&active_list_name);
+    let rc_del = Rc::clone(&render_combo);
+    let ub_del = Rc::clone(&update_badge);
+    let rm_del = Rc::clone(&render_members);
+    let status_del = status.clone();
+    delete_list_btn.connect_clicked(move |_| {
+        let Some(name) = active_del.borrow_mut().take() else { return };
+        store_del.borrow_mut().delete(&name);
+        let _ = persist_store(&store_del.borrow());
+        rc_del();
+        ub_del();
+        rm_del();
+        status_del.set_text(&format!("[DELETED] Removed saved list '{name}'."));
+    });
+
+    // Switch back to Filter Mode button
+    let active_fm = Rc::clone(&active_list_name);
+    let rc_fm = Rc::clone(&render_combo);
+    let ub_fm = Rc::clone(&update_badge);
+    let rm_fm = Rc::clone(&render_members);
+    let status_fm = status.clone();
+    use_filter_btn.connect_clicked(move |_| {
+        *active_fm.borrow_mut() = None;
+        rc_fm();
+        ub_fm();
+        rm_fm();
+        status_fm.set_text("Switched to comma-separated Filter Mode.");
+    });
+
+    // Wire live fuzzy suggestions under the filter entry
+    {
+        let sug_bar = suggestions_bar.clone();
+        let sug_cache = Rc::clone(&suggest_cache);
+        let f_entry = filter_entry.clone();
+        let st_sug = store.clone();
+        let act_sug = active_list_name.clone();
+        let ub_sug = update_badge.clone();
+        let rc_sug = render_combo.clone();
+        let rm_sug = render_members.clone();
+        let status_sug = status.clone();
+        let f_for_cb = filter_entry.clone();
+        f_entry.connect_changed(move |entry| {
+            while let Some(c) = sug_bar.first_child() {
+                sug_bar.remove(&c);
+            }
+            let raw = entry.text();
+            let last_term = raw.rsplit(',').next().unwrap_or("").trim();
+            if last_term.len() < 2 {
+                return;
+            }
+            let cache_ref = sug_cache.borrow();
+            let hits = cache_ref.1.search(last_term, 10);
+            for eid in hits {
+                let Some(&idx) = cache_ref.2.get(&eid) else { continue };
+                let entity = &cache_ref.0[idx];
+                let tag = match entity.kind {
+                    EntityKind::Club => "CLUB",
+                    EntityKind::Player => "PLR",
+                    EntityKind::Staff => "STF",
+                };
+                let btn = gtk::Button::with_label(&format!("[{tag}] {}", entity.name));
+                match entity.kind {
+                    EntityKind::Club => btn.add_css_class("retro-gold"),
+                    EntityKind::Player => btn.add_css_class("retro-accent"),
+                    EntityKind::Staff => {}
+                }
+                let picked_entity = entity.clone();
+                let picked_kind = entity.kind;
+                let picked_name = entity.name.clone();
+                let f_cb = f_for_cb.clone();
+                let st_cb = Rc::clone(&st_sug);
+                let act_cb = Rc::clone(&act_sug);
+                let ub_cb = Rc::clone(&ub_sug);
+                let rc_cb = Rc::clone(&rc_sug);
+                let rm_cb = Rc::clone(&rm_sug);
+                let status_cb = status_sug.clone();
+                btn.connect_clicked(move |_| {
+                    let maybe_list = act_cb.borrow().clone();
+                    if let Some(list_name) = maybe_list {
+                        let compatible = st_cb.borrow().get(&list_name).is_some_and(|list| {
+                            list.entries.is_empty() || list.kind == Some(picked_kind)
+                        });
+                        if compatible {
+                            let added = st_cb
+                                .borrow_mut()
+                                .get_mut(&list_name)
+                                .map(|list| list.try_add_entity(&picked_entity));
+                            match added {
+                                Some(Ok(true)) => {
+                                    if let Some(error) = persist_store(&st_cb.borrow()) {
+                                        status_cb.set_text(&format!("[ERR] {error}"));
+                                        return;
+                                    }
+                                }
+                                Some(Ok(false)) => {
+                                    status_cb.set_text(&format!(
+                                        "[INFO] '{picked_name}' is already in '{list_name}'."
+                                    ));
+                                    return;
+                                }
+                                Some(Err(error)) => {
+                                    status_cb.set_text(&format!("[ERR] {error}"));
+                                    return;
+                                }
+                                None => return,
+                            }
+                            rc_cb();
+                            ub_cb();
+                            rm_cb();
+                            status_cb.set_text(&format!("[ADDED] '{picked_name}' added to list '{list_name}'."));
+                            return;
+                        }
+                    }
+                    // Otherwise replace the last comma token in the filter box.
+                    let existing = f_cb.text();
+                    let updated = match existing.rfind(',') {
+                        Some(pos) => format!("{}, {picked_name}, ", &existing[..pos]),
+                        None => format!("{picked_name}, "),
+                    };
+                    f_cb.set_text(&updated);
+                    f_cb.set_position(-1);
+                });
+                sug_bar.insert(&btn, -1);
+            }
+        });
+    }
+
+    // Template Cards Renderer
+    let templates_store: Rc<RefCell<Vec<(String, EditTemplate)>>> = Rc::new(RefCell::new(Vec::new()));
+    let render_templates: Rc<dyn Fn()> = {
+        let templates_store = Rc::clone(&templates_store);
+        let list_box = list_box.clone();
+        let state = state.clone();
+        let filter_entry = filter_entry.clone();
+        let status = status.clone();
+        let store = Rc::clone(&store);
+        let active_list_name = Rc::clone(&active_list_name);
+        let _ = (&pinned_targets, &pinned_kind);
+        Rc::new(move || {
+            let mut items = Vec::new();
+            for (tag, source) in [
+                ("BUNDLED", include_str!("../../../../templates/player/wonderkid_booster.toml")),
+                ("BUNDLED", include_str!("../../../../templates/player/elite_striker.toml")),
+                ("BUNDLED", include_str!("../../../../templates/player/match_ready_heal.toml")),
+                ("BUNDLED", include_str!("../../../../templates/staff/world_class_coach.toml")),
+                ("BUNDLED", include_str!("../../../../templates/club/tycoon_takeover.toml")),
+                ("BUNDLED", include_str!("../../../../templates/club/youth_academy_max.toml")),
+            ] {
+                if let Ok(tpl) = EditTemplate::from_toml(source) {
+                    items.push((tag.to_owned(), tpl));
+                }
+            }
+            for (_path, tpl) in load_user_templates() {
+                items.push(("USER".to_owned(), tpl));
+            }
+            *templates_store.borrow_mut() = items;
+
+            while let Some(child) = list_box.first_child() {
+                list_box.remove(&child);
+            }
+            for (tag, tpl) in templates_store.borrow().iter() {
+                list_box.append(&template_card(
+                    tag,
+                    tpl.clone(),
+                    state.clone(),
+                    filter_entry.clone(),
+                    Rc::clone(&store),
+                    Rc::clone(&active_list_name),
+                    status.clone(),
+                ));
+            }
+        })
+    };
+
+    render_templates();
+
+    let render_reload = Rc::clone(&render_templates);
+    reload_btn.connect_clicked(move |_| render_reload());
+
+    let st_cap = state.clone();
+    let status_cap = status;
+    let render_cap = render_templates;
+    capture_btn.connect_clicked(move |_| {
+        let Ok(players) = st_cap.backend().list_entities(EntityKind::Player) else { return };
+        let Some(first) = players.first() else { return };
+        let fields: Vec<FieldPath> = [
+            "attributes.ca",
+            "attributes.pa",
+            "attributes.technical.finishing",
+            "attributes.mental.composure",
+            "attributes.physical.pace",
+            "condition.morale",
+            "condition.fitness",
+        ]
+        .into_iter()
+        .map(FieldPath::from)
+        .collect();
+        let tpl = capture_template_from_entity(first, &fields, format!("Captured {}", first.name));
+        match save_user_template(&tpl) {
+            Ok(path) => {
+                status_cap.set_text(&format!("[SAVED] Template captured to {}", path.display()));
+                render_cap();
+            }
+            Err(err) => status_cap.set_text(&format!("[ERR] Could not save template: {err}")),
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_add_items_picker(
+    state: &AppState,
+    list_name: String,
+    kind: Option<EntityKind>,
+    kind_locked: bool,
+    store: Rc<RefCell<TargetListStore>>,
+    render_combo: Rc<dyn Fn()>,
+    update_badge: Rc<dyn Fn()>,
+    render_members: Rc<dyn Fn()>,
+    status_out: gtk::Label,
+) {
+    let dialog = gtk::Window::builder()
+        .title(format!("Add items to '{list_name}'"))
+        .default_width(640)
+        .default_height(520)
+        .modal(true)
+        .build();
+    if let Some(parent) = state.window.borrow().as_ref() {
+        dialog.set_transient_for(Some(parent));
+    }
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    root.set_margin_top(12);
+    root.set_margin_bottom(12);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
+
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search (accent-insensitive, e.g. barcelona, atletico, yamal)…"));
+    root.append(&search);
+
+    let kind_combo = gtk::ComboBoxText::new();
+    for (id, label) in [("club", "CLUBS"), ("player", "PLAYERS"), ("staff", "STAFF")] {
+        kind_combo.append(Some(id), label);
+    }
+    let initial_kind = kind.unwrap_or(EntityKind::Club);
+    kind_combo.set_active_id(Some(match initial_kind {
+        EntityKind::Club => "club",
+        EntityKind::Player => "player",
+        EntityKind::Staff => "staff",
+    }));
+    kind_combo.set_sensitive(!kind_locked);
+    root.append(&kind_combo);
+
+    let mut all_entities = Vec::new();
+    for entity_kind in [EntityKind::Club, EntityKind::Player, EntityKind::Staff] {
+        match state.backend().list_entities(entity_kind) {
+            Ok(mut entities) => all_entities.append(&mut entities),
+            Err(err) => {
+                status_out.set_text(&format!("[ERR] Could not load entities for the target-list picker: {err}"));
+                return;
+            }
+        }
+    }
+    let entities: Rc<Vec<Entity>> = Rc::new(all_entities);
+    let picker_index: Rc<SearchIndex> = Rc::new(SearchIndex::build(&entities));
+    let picker_map: Rc<HashMap<EntityId, usize>> = Rc::new(
+        entities.iter().enumerate().map(|(i, e)| (e.id, i)).collect(),
+    );
+    let working: Rc<RefCell<BTreeSet<EntityId>>> = Rc::new(RefCell::new(BTreeSet::new()));
+    let count_lbl = gtk::Label::new(Some("0 selected to add"));
+    count_lbl.add_css_class("retro-mono");
+    count_lbl.set_xalign(0.0);
+    root.append(&count_lbl);
+
+    let list = gtk::ListBox::new();
+    list.add_css_class("retro-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    let scroll = gtk::ScrolledWindow::builder().vexpand(true).child(&list).build();
+    root.append(&scroll);
+
+    let render_rows: Rc<dyn Fn()> = {
+        let entities = Rc::clone(&entities);
+        let picker_index = Rc::clone(&picker_index);
+        let picker_map = Rc::clone(&picker_map);
+        let working = Rc::clone(&working);
+        let list = list.clone();
+        let search = search.clone();
+        let count_lbl = count_lbl.clone();
+        let kind_combo = kind_combo.clone();
+        Rc::new(move || {
+            let query = search.text().trim().to_owned();
+            let selected_kind = match kind_combo.active_id().as_deref() {
+                Some("player") => EntityKind::Player,
+                Some("staff") => EntityKind::Staff,
+                _ => EntityKind::Club,
+            };
+            while let Some(c) = list.first_child() {
+                list.remove(&c);
+            }
+            let mut order: Vec<EntityId> = working
+                .borrow()
+                .iter()
+                .filter(|id| picker_map.get(id).is_some_and(|idx| entities[*idx].kind == selected_kind))
+                .copied()
+                .collect();
+            for eid in picker_index.search(&query, 200) {
+                if picker_map.get(&eid).is_some_and(|idx| entities[*idx].kind == selected_kind)
+                    && !order.contains(&eid)
+                {
+                    order.push(eid);
+                }
+            }
+            for eid in order {
+                let Some(&idx) = picker_map.get(&eid) else { continue };
+                let entity = &entities[idx];
+                let checked = working.borrow().contains(&entity.id);
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                row.set_margin_top(3);
+                row.set_margin_bottom(3);
+                row.set_margin_start(6);
+                row.set_margin_end(6);
+
+                let extra = match selected_kind {
+                    EntityKind::Club => entity
+                        .field("finances.balance")
+                        .map(|v| format!("BAL {}", v.format_short()))
+                        .unwrap_or_default(),
+                    EntityKind::Player | EntityKind::Staff => {
+                        let ca = entity.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                        let pa = entity.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                        format!("CA {ca:.0} / PA {pa:.0}")
+                    }
+                };
+                let chk = gtk::CheckButton::with_label(&format!("{}  ({extra})", entity.name));
+                chk.set_active(checked);
+                chk.set_hexpand(true);
+                let eid = entity.id;
+                let w_cb = Rc::clone(&working);
+                let c_cb = count_lbl.clone();
+                chk.connect_toggled(move |btn| {
+                    if btn.is_active() {
+                        w_cb.borrow_mut().insert(eid);
+                    } else {
+                        w_cb.borrow_mut().remove(&eid);
+                    }
+                    c_cb.set_text(&format!("{} selected to add", w_cb.borrow().len()));
+                });
+                row.append(&chk);
+                list.append(&row);
+            }
+        })
+    };
+
+    render_rows();
+    let rr_search = Rc::clone(&render_rows);
+    search.connect_search_changed(move |_| rr_search());
+    let working_kind = Rc::clone(&working);
+    let rr_kind = Rc::clone(&render_rows);
+    kind_combo.connect_changed(move |_| {
+        working_kind.borrow_mut().clear();
+        rr_kind();
+    });
+
+    let btns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    btns.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label("[CANCEL]");
+    let add_btn = gtk::Button::with_label("[ADD TO LIST]");
+    add_btn.add_css_class("retro-accent");
+    btns.append(&cancel);
+    btns.append(&add_btn);
+    root.append(&btns);
+
+    let d_cancel = dialog.clone();
+    cancel.connect_clicked(move |_| d_cancel.close());
+
+    let d_ok = dialog.clone();
+    add_btn.connect_clicked(move |_| {
+        let chosen = working.borrow().clone();
+        let mut added = 0usize;
+        let mut updated_store = store.borrow().clone();
+        let Some(list) = updated_store.get_mut(&list_name) else {
+            status_out.set_text("[ERR] Selected target list no longer exists.");
+            return;
+        };
+        for entity in entities.iter().filter(|e| chosen.contains(&e.id)) {
+            match list.try_add_entity(entity) {
+                Ok(true) => added += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    status_out.set_text(&format!("[ERR] {err}"));
+                    return;
+                }
+            }
+        }
+        if added == 0 {
+            status_out.set_text(&format!("[INFO] No new items were added to '{list_name}'."));
+            d_ok.close();
+            return;
+        }
+        if let Some(error) = persist_store(&updated_store) {
+            status_out.set_text(&format!("[ERR] {error}"));
+            return;
+        }
+        *store.borrow_mut() = updated_store;
+        render_combo();
+        update_badge();
+        render_members();
+        status_out.set_text(&format!("[SAVED] Added {added} item(s) to '{list_name}'."));
+        d_ok.close();
+    });
+
+    dialog.set_child(Some(&root));
+    dialog.present();
+}
+
+fn template_card(
+    origin: &str,
+    tpl: EditTemplate,
+    state: AppState,
+    filter_entry: gtk::Entry,
+    store: Rc<RefCell<TargetListStore>>,
+    active_list_name: Rc<RefCell<Option<String>>>,
+    status: gtk::Label,
+) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    card.add_css_class("retro-panel");
+
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let title = gtk::Label::new(Some(&tpl.name.to_uppercase()));
+    title.add_css_class("retro-brand");
+    title.set_xalign(0.0);
+    title.set_hexpand(true);
+    top.append(&title);
+    top.append(&chip(
+        &format!("{:?}", tpl.kind).to_uppercase(),
+        match tpl.kind {
+            EntityKind::Player => "chip-ok",
+            EntityKind::Staff => "chip-loan",
+            EntityKind::Club => "chip-gold",
+        },
+    ));
+    top.append(&chip(
+        origin,
+        if origin == "USER" { "chip-unh" } else { "attr-mid" },
+    ));
+
+    let apply_btn = gtk::Button::with_label("[PREVIEW & APPLY]");
+    apply_btn.add_css_class("retro-accent");
+    top.append(&apply_btn);
+    card.append(&top);
+
+    let desc = gtk::Label::new(Some(&tpl.description));
+    desc.add_css_class("retro-dim");
+    desc.set_xalign(0.0);
+    desc.set_wrap(true);
+    card.append(&desc);
+
+    card.append(&section_label(&format!("{} Rule(s)", tpl.rules.len())));
+    let rules_text = tpl
+        .rules
+        .iter()
+        .map(|r| {
+            let pos = r
+                .position_filter
+                .as_ref()
+                .map(|p| format!(" [if {} >= 10]", pretty_field(p)))
+                .unwrap_or_default();
+            format!(
+                "• {}  [{:?}]  {}{pos}",
+                pretty_field(&r.field.0),
+                r.mode,
+                match &r.value {
+                    FieldValue::String(s) => s.clone(),
+                    v => v.format_short(),
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rules_lbl = gtk::Label::new(Some(&rules_text));
+    rules_lbl.add_css_class("retro-mono");
+    rules_lbl.set_xalign(0.0);
+    rules_lbl.set_wrap(true);
+    card.append(&rules_lbl);
+
+    apply_btn.connect_clicked(move |_| {
+        let all = match state.backend().list_entities(tpl.kind) {
+            Ok(all) => all,
+            Err(err) => {
+                status.set_text(&format!("[ERR] {err}"));
+                return;
+            }
+        };
+
+        let active_name = active_list_name.borrow().clone();
+        let (entities, source_desc): (Vec<Entity>, String) = if let Some(list_name) = active_name {
+            let store_ref = store.borrow();
+            if let Some(list) = store_ref.get(&list_name) {
+                if !list.entries.is_empty() && list.kind != Some(tpl.kind) {
+                    status.set_text(&format!(
+                        "[ERR] Active list '{list_name}' is {:?}, but '{}' targets {:?}. Select a matching list or switch to [FILTER MODE].",
+                        list.kind, tpl.name, tpl.kind
+                    ));
+                    return;
+                }
+                let matched: Vec<Entity> = list.resolve(&all).into_iter().cloned().collect();
+                (matched, format!("list '{list_name}'"))
+            } else {
+                (Vec::new(), format!("missing list '{list_name}'"))
+            }
+        } else {
+            let q = filter_entry.text();
+            let matched = all.into_iter().filter(|e| matches_comma_query(&e.name, &q)).collect();
+            (matched, "filter".into())
+        };
+
+        if entities.is_empty() {
+            status.set_text(&format!("[INFO] No entities matched {source_desc}."));
+            return;
+        }
+
+        let preview = tpl.preview(&entities, &[]);
+        let tx = transaction_from_preview(&preview);
+        let st_ok = state.clone();
+        let status_ok = status.clone();
+        let tpl_name = tpl.name.clone();
+        let target_count = entities.len();
+        let parent = state.window.borrow().clone();
+        show_diff_dialog(
+            parent.as_ref(),
+            &format!("Template: {} ({target_count} target(s) from {source_desc})", tpl.name),
+            &preview,
+            Rc::new(move || match st_ok.commit_batch(format!("Template: {tpl_name}"), &tx) {
+                Ok(n) => status_ok.set_text(&format!(
+                    "[APPLIED] Template '{tpl_name}' updated {n} field(s) across {target_count} target(s)."
+                )),
+                Err(err) => status_ok.set_text(&format!("[REJECTED] {err}")),
+            }),
+        );
+    });
+
+    card
+}

@@ -1,4 +1,4 @@
-use super::EntityKind;
+use super::{Entity, EntityKind};
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
@@ -70,6 +70,29 @@ impl FieldValue {
             _ => return None,
         })
     }
+
+    pub fn format_short(&self) -> String {
+        match self {
+            Self::U8(v) => v.to_string(),
+            Self::I16(v) => v.to_string(),
+            Self::I32(v) => v.to_string(),
+            Self::I64(v) => {
+                if v.abs() >= 1_000_000 {
+                    format!("{:.1}M", *v as f64 / 1_000_000.0)
+                } else if v.abs() >= 1_000 {
+                    format!("{:.1}K", *v as f64 / 1_000.0)
+                } else {
+                    v.to_string()
+                }
+            }
+            Self::U64(v) => v.to_string(),
+            Self::F32(v) => format!("{v:.2}"),
+            Self::Bool(b) => if *b { "YES".into() } else { "NO".into() },
+            Self::String(s) => if s.is_empty() { "—".into() } else { s.clone() },
+            Self::Rgb { r, g, b } => format!("#{r:02X}{g:02X}{b:02X}"),
+            Self::Flags(f) => format!("{f:#x}"),
+        }
+    }
 }
 
 pub fn numeric_bounds(path: &FieldPath) -> Option<(f64, f64)> {
@@ -77,18 +100,40 @@ pub fn numeric_bounds(path: &FieldPath) -> Option<(f64, f64)> {
     if matches!(path, "attributes.ca" | "attributes.pa" | "attributes.rca") {
         Some((1.0, 200.0))
     } else if path == "reputation" {
-        Some((1.0, 10000.0))
+        Some((1.0, 10_000.0))
     } else if path.starts_with("position.")
-        || (path.starts_with("attributes.") && !matches!(path, "attributes.ca" | "attributes.pa" | "attributes.rca"))
+        || path.starts_with("facilities.")
+        || path.starts_with("footedness.")
+        || path.starts_with("attributes.")
     {
         Some((1.0, 20.0))
     } else {
         match path {
             "condition.morale" | "condition.fitness" | "condition.sharpness" => Some((1.0, 100.0)),
             "contract.years_remaining" => Some((0.0, 99.0)),
+            "age" => Some((14.0, 60.0)),
+            "injury.days_remaining" => Some((0.0, 365.0)),
+            "ban.matches_remaining" => Some((0.0, 50.0)),
+            "stadium.capacity" => Some((0.0, 250_000.0)),
             _ => None,
         }
     }
+}
+
+pub fn attr_20_fields(entity: &Entity, include_positions: bool) -> Vec<(FieldPath, FieldValue)> {
+    entity
+        .fields
+        .iter()
+        .filter(|(path, _)| {
+            let path = path.0.as_str();
+            let attribute = path.starts_with("attributes.");
+            let position_or_foot = include_positions
+                && (path.starts_with("position.") || path.starts_with("footedness."));
+            (attribute || position_or_foot)
+                && numeric_bounds(&FieldPath(path.to_owned())) == Some((1.0, 20.0))
+        })
+        .map(|(path, value)| (path.clone(), value.clone()))
+        .collect()
 }
 
 pub fn field_catalog(kind: EntityKind) -> Vec<FieldMetadata> {
@@ -165,6 +210,7 @@ impl FromStr for FieldPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn player_catalog_covers_fourteen_positions_and_attribute_ranges() {
@@ -173,5 +219,32 @@ mod tests {
         assert_eq!(numeric_bounds(&FieldPath::from("attributes.pa")), Some((1.0, 200.0)));
         assert!(catalog.iter().any(|field| field.path.0 == "attributes.pa" && field.max == Some(200.0)));
         assert_eq!(numeric_bounds(&FieldPath::from("attributes.technical.finishing")), Some((1.0, 20.0)));
+    }
+
+    #[test]
+    fn attribute_20_helper_filters_by_bounds_and_handles_sparse_entities() {
+        let entity = Entity {
+            id: super::super::EntityId(1),
+            kind: EntityKind::Player,
+            name: "Sparse".into(),
+            fields: BTreeMap::from([
+                (FieldPath::from("attributes.technical.finishing"), FieldValue::U8(12)),
+                (FieldPath::from("attributes.hidden.professionalism"), FieldValue::I16(15)),
+                (FieldPath::from("attributes.ca"), FieldValue::U8(100)),
+                (FieldPath::from("attributes.pa"), FieldValue::U8(180)),
+                (FieldPath::from("age"), FieldValue::U8(20)),
+                (FieldPath::from("reputation"), FieldValue::I32(5000)),
+                (FieldPath::from("contract.wage"), FieldValue::I64(100_000)),
+                (FieldPath::from("condition.morale"), FieldValue::U8(20)),
+                (FieldPath::from("position.striker"), FieldValue::U8(18)),
+                (FieldPath::from("footedness.left"), FieldValue::U8(17)),
+            ]),
+        };
+
+        let attributes = attr_20_fields(&entity, false);
+        assert_eq!(attributes.len(), 2);
+        assert!(attributes.iter().any(|(path, _)| path.0 == "attributes.technical.finishing"));
+        assert!(attributes.iter().any(|(path, _)| path.0 == "attributes.hidden.professionalism"));
+        assert_eq!(attr_20_fields(&entity, true).len(), 4);
     }
 }

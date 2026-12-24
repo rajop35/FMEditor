@@ -1,0 +1,552 @@
+use crate::{
+    views::{attribute_toolbar, saved_lists},
+    widgets::{attr_badge, attr_css_class, ca_pa_badge, chip, pretty_field, section_label},
+    AppState,
+};
+use adw::prelude::*;
+use fmeditor_core::{
+    freeze::FreezeRule,
+    model::{numeric_bounds, Entity, EntityId, EntityKind, FieldPath, FieldValue},
+    search::SearchIndex,
+};
+use std::{cell::RefCell, collections::{BTreeMap, HashMap}, rc::Rc};
+
+const TECHNICAL_FIELDS: &[&str] = &[
+    "attributes.technical.corners", "attributes.technical.crossing",
+    "attributes.technical.dribbling", "attributes.technical.finishing",
+    "attributes.technical.first_touch", "attributes.technical.free_kicks",
+    "attributes.technical.heading", "attributes.technical.long_shots",
+    "attributes.technical.long_throws", "attributes.technical.marking",
+    "attributes.technical.passing", "attributes.technical.penalty_taking",
+    "attributes.technical.tackling", "attributes.technical.technique",
+    "attributes.technical.versatility",
+];
+
+const MENTAL_FIELDS: &[&str] = &[
+    "attributes.mental.aggression", "attributes.mental.anticipation",
+    "attributes.mental.bravery", "attributes.mental.composure",
+    "attributes.mental.concentration", "attributes.mental.decisions",
+    "attributes.mental.determination", "attributes.mental.flair",
+    "attributes.mental.leadership", "attributes.mental.off_the_ball",
+    "attributes.mental.positioning", "attributes.mental.teamwork",
+    "attributes.mental.vision", "attributes.mental.work_rate",
+];
+
+const PHYSICAL_FIELDS: &[&str] = &[
+    "attributes.physical.acceleration", "attributes.physical.agility",
+    "attributes.physical.balance", "attributes.physical.jumping_reach",
+    "attributes.physical.natural_fitness", "attributes.physical.pace",
+    "attributes.physical.stamina", "attributes.physical.strength",
+];
+
+const GK_FIELDS: &[&str] = &[
+    "attributes.goalkeeping.aerial_reach", "attributes.goalkeeping.command_of_area",
+    "attributes.goalkeeping.communication", "attributes.goalkeeping.eccentricity",
+    "attributes.goalkeeping.handling", "attributes.goalkeeping.kicking",
+    "attributes.goalkeeping.one_on_ones", "attributes.goalkeeping.punching",
+    "attributes.goalkeeping.reflexes", "attributes.goalkeeping.rushing_out",
+    "attributes.goalkeeping.throwing",
+];
+
+const HIDDEN_FIELDS: &[&str] = &[
+    "attributes.hidden.adaptability", "attributes.hidden.ambition",
+    "attributes.hidden.controversy", "attributes.hidden.loyalty",
+    "attributes.hidden.pressure", "attributes.hidden.professionalism",
+    "attributes.hidden.sportsmanship", "attributes.hidden.temperament",
+];
+
+const POSITION_FIELDS: &[&str] = &[
+    "position.goalkeeper", "position.left_back", "position.centre_back",
+    "position.right_back", "position.wing_back_left", "position.wing_back_right",
+    "position.defensive_midfield", "position.left_midfield",
+    "position.central_midfield", "position.right_midfield",
+    "position.attacking_midfield_left", "position.attacking_midfield_centre",
+    "position.attacking_midfield_right", "position.striker",
+];
+
+pub fn build(page: &gtk::Box, state: &AppState) {
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let search = gtk::SearchEntry::new();
+    search.set_hexpand(true);
+    search.set_placeholder_text(Some("Search player name, nationality, or club…"));
+    let quick_filter = gtk::ComboBoxText::new();
+    for (id, label) in [
+        ("all", "ALL PLAYERS"),
+        ("wonderkids", "WONDERKIDS (≤21, PA≥150)"),
+        ("injured", "INJURED"),
+        ("banned", "BANNED"),
+        ("unhappy", "UNHAPPY"),
+        ("expiring", "EXPIRING (≤1 YR)"),
+    ] {
+        quick_filter.append(Some(id), label);
+    }
+    quick_filter.set_active_id(Some("all"));
+    let count_lbl = gtk::Label::new(Some("0"));
+    count_lbl.add_css_class("chip");
+    count_lbl.add_css_class("chip-gold");
+    controls.append(&search);
+    controls.append(&quick_filter);
+    controls.append(&count_lbl);
+    page.append(&controls);
+
+    let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
+    paned.set_vexpand(true);
+    paned.set_position(360);
+
+    let list = gtk::ListBox::new();
+    list.add_css_class("retro-list");
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    let list_scroll = gtk::ScrolledWindow::builder()
+        .min_content_width(300)
+        .vexpand(true)
+        .child(&list)
+        .build();
+    paned.set_start_child(Some(&list_scroll));
+
+    let detail_holder = gtk::ScrolledWindow::builder().vexpand(true).build();
+    let detail_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    detail_box.set_margin_start(14);
+    detail_box.set_margin_end(4);
+    let placeholder = gtk::Label::new(Some("← Select a player from the squad roster to inspect & edit."));
+    placeholder.add_css_class("retro-dim");
+    placeholder.set_margin_top(40);
+    detail_box.append(&placeholder);
+    detail_holder.set_child(Some(&detail_box));
+    paned.set_end_child(Some(&detail_holder));
+    page.append(&paned);
+
+    let init_players = state.backend().list_entities(EntityKind::Player).unwrap_or_default();
+    let init_index = SearchIndex::build(&init_players);
+    let init_map: HashMap<EntityId, usize> = init_players.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+    let all_players = Rc::new(RefCell::new(init_players));
+    let search_index = Rc::new(RefCell::new(init_index));
+    let id_to_idx = Rc::new(RefCell::new(init_map));
+    let filtered_ids = Rc::new(RefCell::new(Vec::<EntityId>::new()));
+    let selected_id = Rc::new(RefCell::new(None::<EntityId>));
+
+    let render_list: Rc<dyn Fn()> = {
+        let all_players = Rc::clone(&all_players);
+        let search_index = Rc::clone(&search_index);
+        let id_to_idx = Rc::clone(&id_to_idx);
+        let filtered_ids = Rc::clone(&filtered_ids);
+        let list = list.clone();
+        let search = search.clone();
+        let quick_filter = quick_filter.clone();
+        let count_lbl = count_lbl.clone();
+        let state = state.clone();
+        Rc::new(move || {
+            let query = search.text().trim().to_owned();
+            let mode = quick_filter.active_id().unwrap_or_else(|| "all".into());
+            while let Some(child) = list.first_child() {
+                list.remove(&child);
+            }
+            let players_ref = all_players.borrow();
+            let map_ref = id_to_idx.borrow();
+            let ordered_ids: Vec<EntityId> = if query.is_empty() {
+                players_ref.iter().map(|p| p.id).collect()
+            } else {
+                search_index.borrow().search(&query, 2_000)
+            };
+            let mut ids = Vec::new();
+            let mut total_matched = 0usize;
+            for pid in ordered_ids {
+                let Some(&idx) = map_ref.get(&pid) else { continue };
+                let player = &players_ref[idx];
+                let ok = match mode.as_str() {
+                    "wonderkids" => {
+                        player.field("age").and_then(FieldValue::as_f64).unwrap_or(99.0) <= 21.0
+                            && player.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0) >= 150.0
+                    }
+                    "injured" => player.field("status.injured") == Some(&FieldValue::Bool(true)),
+                    "banned" => player.field("status.banned") == Some(&FieldValue::Bool(true)),
+                    "unhappy" => player.field("status.unhappy") == Some(&FieldValue::Bool(true)),
+                    "expiring" => {
+                        player.field("contract.years_remaining").and_then(FieldValue::as_f64).unwrap_or(99.0) <= 1.0
+                    }
+                    _ => true,
+                };
+                if !ok {
+                    continue;
+                }
+                total_matched += 1;
+                if ids.len() >= 250 {
+                    continue;
+                }
+                ids.push(player.id);
+                let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                let left = gtk::Box::new(gtk::Orientation::Vertical, 1);
+                left.set_hexpand(true);
+                let name = gtk::Label::new(Some(&player.name));
+                name.set_xalign(0.0);
+                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                let age = player.field("age").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let nat_disp = match player.field("nationality") {
+                    Some(FieldValue::String(s)) => s.as_str(),
+                    _ => "—",
+                };
+                let meta = gtk::Label::new(Some(&format!("AGE {age:.0}  •  {nat_disp}")));
+                meta.add_css_class("retro-subtitle");
+                meta.set_xalign(0.0);
+                left.append(&name);
+                left.append(&meta);
+                row_box.append(&left);
+
+                if player.field("status.injured") == Some(&FieldValue::Bool(true)) {
+                    row_box.append(&chip("INJ", "chip-inj"));
+                }
+                if player.field("status.banned") == Some(&FieldValue::Bool(true)) {
+                    row_box.append(&chip("BAN", "chip-ban"));
+                }
+                if player.field("status.unhappy") == Some(&FieldValue::Bool(true)) {
+                    row_box.append(&chip("UNH", "chip-unh"));
+                }
+                let ca = player.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let pa = player.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                row_box.append(&ca_pa_badge(ca, pa));
+                row_box.append(&saved_lists::add_to_list_button(player.id, &state));
+
+                let list_row = gtk::ListBoxRow::new();
+                list_row.set_child(Some(&row_box));
+                list.append(&list_row);
+            }
+            if total_matched > ids.len() {
+                count_lbl.set_text(&format!("{} / {} SHOWN", ids.len(), total_matched));
+            } else {
+                count_lbl.set_text(&format!("{} SHOWN", ids.len()));
+            }
+            *filtered_ids.borrow_mut() = ids;
+        })
+    };
+
+    let render_detail: Rc<dyn Fn(EntityId)> = {
+        let state = state.clone();
+        let detail_box = detail_box.clone();
+        Rc::new(move |id: EntityId| {
+            while let Some(child) = detail_box.first_child() {
+                detail_box.remove(&child);
+            }
+            let Ok(player) = state.backend().get_entity(id) else {
+                detail_box.append(&gtk::Label::new(Some("Player no longer available.")));
+                return;
+            };
+            populate_player_detail(&detail_box, &player, &state);
+        })
+    };
+
+    // Initial render
+    render_list();
+
+    let rl_search = Rc::clone(&render_list);
+    search.connect_search_changed(move |_| rl_search());
+    let rl_filter = Rc::clone(&render_list);
+    quick_filter.connect_changed(move |_| rl_filter());
+
+    let sel_id_cb = Rc::clone(&selected_id);
+    let filt_cb = Rc::clone(&filtered_ids);
+    let rd_cb = Rc::clone(&render_detail);
+    list.connect_row_selected(move |_, row| {
+        let Some(row) = row else { return };
+        if let Some(id) = filt_cb.borrow().get(row.index() as usize).copied() {
+            *sel_id_cb.borrow_mut() = Some(id);
+            rd_cb(id);
+        }
+    });
+
+    // Global refresh hook — eliminates stale snapshots across edits, bulk, templates, undo/redo!
+    let st_ref = state.clone();
+    let all_ref = Rc::clone(&all_players);
+    let idx_ref = Rc::clone(&search_index);
+    let map_ref = Rc::clone(&id_to_idx);
+    let rl_ref = Rc::clone(&render_list);
+    let rd_ref = Rc::clone(&render_detail);
+    let sel_ref = Rc::clone(&selected_id);
+    state.on_refresh(move || {
+        if let Ok(fresh) = st_ref.backend().list_entities(EntityKind::Player) {
+            let needs_rebuild = {
+                let prev = all_ref.borrow();
+                prev.len() != fresh.len() || prev.first().map(|e| e.id) != fresh.first().map(|e| e.id)
+            };
+            if needs_rebuild {
+                *idx_ref.borrow_mut() = SearchIndex::build(&fresh);
+                *map_ref.borrow_mut() = fresh.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+            }
+            *all_ref.borrow_mut() = fresh;
+            rl_ref();
+            if let Some(id) = *sel_ref.borrow() {
+                rd_ref(id);
+            }
+        }
+    });
+}
+
+fn populate_player_detail(container: &gtk::Box, player: &Entity, state: &AppState) {
+    // Player header card
+    let header_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    header_card.add_css_class("retro-banner");
+    let top_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let name_lbl = gtk::Label::new(Some(&player.name.to_uppercase()));
+    name_lbl.add_css_class("retro-brand");
+    name_lbl.set_hexpand(true);
+    name_lbl.set_xalign(0.0);
+    top_row.append(&name_lbl);
+
+    let ca = player.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let pa = player.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let rca = player.field("attributes.rca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    top_row.append(&chip(&format!("CA {ca:.0}"), "chip-gold"));
+    top_row.append(&chip(&format!("PA {pa:.0}"), "chip-ok"));
+    top_row.append(&chip(&format!("RCA {rca:.0}"), "attr-mid"));
+    top_row.append(&saved_lists::add_to_list_button(player.id, state));
+    header_card.append(&top_row);
+
+    let meta_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let age = player.field("age").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let years = player.field("contract.years_remaining").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let wage = player.field("contract.wage").map(FieldValue::format_short).unwrap_or_else(|| "—".into());
+    let morale = player.field("condition.morale").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let fitness = player.field("condition.fitness").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let sharpness = player.field("condition.sharpness").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let meta = gtk::Label::new(Some(&format!(
+        "ID #{}  |  AGE {age:.0}  |  CONTRACT {years:.0}Y  |  WAGE {wage}  |  MORALE {morale:.0}%  |  FIT {fitness:.0}%  |  SHARP {sharpness:.0}%",
+        player.id.0
+    )));
+    meta.add_css_class("retro-mono");
+    meta.set_xalign(0.0);
+    meta_row.append(&meta);
+    header_card.append(&meta_row);
+
+    let chip_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    if player.field("status.injured") == Some(&FieldValue::Bool(true)) {
+        let days = player.field("injury.days_remaining").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        chip_row.append(&chip(&format!("INJURED {days:.0}D"), "chip-inj"));
+    }
+    if player.field("status.banned") == Some(&FieldValue::Bool(true)) {
+        let m = player.field("ban.matches_remaining").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        chip_row.append(&chip(&format!("BANNED {m:.0}M"), "chip-ban"));
+    }
+    if player.field("status.unhappy") == Some(&FieldValue::Bool(true)) {
+        chip_row.append(&chip("UNHAPPY", "chip-unh"));
+    }
+    if player.field("status.on_loan") == Some(&FieldValue::Bool(true)) {
+        chip_row.append(&chip("ON LOAN", "chip-loan"));
+    }
+    if let Some(FieldValue::String(traits)) = player.field("traits") {
+        if !traits.is_empty() {
+            chip_row.append(&chip(&format!("TRAIT: {traits}"), "chip-gold"));
+        }
+    }
+    header_card.append(&chip_row);
+    container.append(&header_card);
+
+    // One-click quick fix strip
+    let quick_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    quick_row.append(&quick_btn("[HEAL]", "retro-accent", state, player, "Heal player", vec![
+        ("status.injured", FieldValue::Bool(false)),
+        ("injury.days_remaining", FieldValue::U8(0)),
+    ]));
+    quick_row.append(&quick_btn("[CLEAR BAN]", "retro-gold", state, player, "Clear ban", vec![
+        ("status.banned", FieldValue::Bool(false)),
+        ("ban.matches_remaining", FieldValue::U8(0)),
+    ]));
+    quick_row.append(&quick_btn("[MAX MORALE]", "retro-accent", state, player, "Max morale", vec![
+        ("condition.morale", FieldValue::U8(100)),
+        ("status.unhappy", FieldValue::Bool(false)),
+    ]));
+    quick_row.append(&quick_btn("[MAX FIT]", "retro-accent", state, player, "Max fitness & sharpness", vec![
+        ("condition.fitness", FieldValue::U8(100)),
+        ("condition.sharpness", FieldValue::U8(100)),
+    ]));
+    let ext_years = ((years + 1.0).min(99.0)) as u8;
+    quick_row.append(&quick_btn("[+1YR CONTRACT]", "", state, player, "Extend contract +1yr", vec![
+        ("contract.years_remaining", FieldValue::U8(ext_years)),
+    ]));
+    container.append(&quick_row);
+    attribute_toolbar::append(container, player, state);
+
+    // Core CA/PA/RCA & Condition quick numeric strip
+    let core_panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    core_panel.add_css_class("retro-panel");
+    core_panel.append(&section_label("Core Ability & Condition"));
+    let core_grid = gtk::Grid::new();
+    core_grid.set_row_spacing(6);
+    core_grid.set_column_spacing(10);
+    for (idx, path) in [
+        "attributes.ca", "attributes.pa", "attributes.rca",
+        "condition.morale", "condition.fitness", "condition.sharpness",
+        "contract.years_remaining", "footedness.left", "footedness.right",
+    ].iter().enumerate() {
+        let cell = build_editable_attr_row(player, path, state, false);
+        core_grid.attach(&cell, (idx % 3) as i32, (idx / 3) as i32, 1, 1);
+    }
+    core_panel.append(&core_grid);
+    container.append(&core_panel);
+
+    // Tabbed FM-style 1-20 attribute grids
+    let notebook = gtk::Notebook::new();
+    for (tab_title, fields) in [
+        ("TECHNICAL", TECHNICAL_FIELDS),
+        ("MENTAL", MENTAL_FIELDS),
+        ("PHYSICAL", PHYSICAL_FIELDS),
+        ("GOALKEEPING", GK_FIELDS),
+        ("HIDDEN", HIDDEN_FIELDS),
+        ("POSITIONS", POSITION_FIELDS),
+    ] {
+        let grid = gtk::Grid::new();
+        grid.set_row_spacing(5);
+        grid.set_column_spacing(8);
+        grid.set_margin_top(10);
+        grid.set_margin_bottom(10);
+        grid.set_margin_start(10);
+        grid.set_margin_end(10);
+        for (idx, path) in fields.iter().enumerate() {
+            let cell = build_editable_attr_row(player, path, state, true);
+            grid.attach(&cell, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+        }
+        notebook.append_page(&grid, Some(&gtk::Label::new(Some(tab_title))));
+    }
+    container.append(&notebook);
+}
+
+fn build_editable_attr_row(player: &Entity, path_str: &str, state: &AppState, color_badge: bool) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    row.add_css_class("attr-row");
+    row.set_hexpand(true);
+
+    let path = FieldPath::from(path_str);
+    let label = gtk::Label::new(Some(&pretty_field(path_str)));
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    label.set_width_chars(16);
+    row.append(&label);
+
+    let current_val = player.fields.get(&path).cloned();
+    let num = current_val.as_ref().and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let (min, max) = numeric_bounds(&path).unwrap_or((0.0, 200.0));
+
+    let badge = if color_badge {
+        attr_badge(num)
+    } else {
+        let lbl = gtk::Label::new(Some(&format!("{num:.0}")));
+        lbl.add_css_class("attr-badge");
+        lbl.add_css_class("chip-gold");
+        lbl
+    };
+    row.append(&badge);
+
+    let spin = gtk::SpinButton::with_range(min, max, 1.0);
+    spin.set_value(num);
+    spin.set_width_chars(4);
+    row.append(&spin);
+
+    let set_btn = gtk::Button::with_label("SET");
+    let st_set = state.clone();
+    let pid = player.id;
+    let p_path = path.clone();
+    let old_opt = current_val.clone();
+    let spin_cb = spin.clone();
+    let badge_cb = badge.clone();
+    set_btn.connect_clicked(move |_| {
+        let Some(old) = old_opt.clone() else { return };
+        let bounded = spin_cb.value().clamp(min, max);
+        let Some(new) = old.with_numeric(bounded) else { return };
+        if new == old {
+            return;
+        }
+        if color_badge {
+            for c in ["attr-poor", "attr-mid", "attr-good", "attr-elite"] {
+                badge_cb.remove_css_class(c);
+            }
+            badge_cb.add_css_class(attr_css_class(bounded));
+        }
+        badge_cb.set_text(&format!("{bounded:.0}"));
+        let mut tx = BTreeMap::new();
+        tx.insert(
+            pid,
+            (
+                [(p_path.clone(), old)].into(),
+                [(p_path.clone(), new)].into(),
+            ),
+        );
+        if let Err(err) = st_set.commit_batch(format!("Edit {}", pretty_field(&p_path.0)), &tx) {
+            st_set.status_label.set_text(&format!("[ERR] {err}"));
+        }
+    });
+    row.append(&set_btn);
+
+    let is_frozen = state.freezes.borrow().is_frozen(player.id, &path);
+    let freeze_btn = gtk::ToggleButton::with_label("❄");
+    freeze_btn.set_tooltip_text(Some("Freeze this field against drift"));
+    freeze_btn.set_active(is_frozen);
+    if is_frozen {
+        freeze_btn.add_css_class("retro-freeze-on");
+    }
+    let st_frz = state.clone();
+    let f_path = path;
+    let f_pid = player.id;
+    let f_spin = spin;
+    let f_val = current_val;
+    freeze_btn.connect_toggled(move |btn| {
+        if btn.is_active() {
+            btn.add_css_class("retro-freeze-on");
+            if let Some(val) = f_val.as_ref().and_then(|v| v.with_numeric(f_spin.value().clamp(min, max))) {
+                st_frz.freezes.borrow_mut().add(FreezeRule {
+                    entity_id: f_pid,
+                    field: f_path.clone(),
+                    value: val,
+                });
+                let _ = st_frz.persist_freezes_safe();
+                st_frz.notify_changed(&format!("[FREEZE] Locked {} on entity #{}", pretty_field(&f_path.0), f_pid.0));
+            }
+        } else {
+            btn.remove_css_class("retro-freeze-on");
+            st_frz.freezes.borrow_mut().remove(f_pid, &f_path);
+            let _ = st_frz.persist_freezes_safe();
+            st_frz.notify_changed(&format!("[UNFREEZE] Unlocked {} on entity #{}", pretty_field(&f_path.0), f_pid.0));
+        }
+    });
+    row.append(&freeze_btn);
+    row
+}
+
+fn quick_btn(
+    label: &str,
+    css: &str,
+    state: &AppState,
+    player: &Entity,
+    action_name: &str,
+    updates: Vec<(&'static str, FieldValue)>,
+) -> gtk::Button {
+    let btn = gtk::Button::with_label(label);
+    if !css.is_empty() {
+        btn.add_css_class(css);
+    }
+    let st = state.clone();
+    let pid = player.id;
+    let before_map: BTreeMap<FieldPath, FieldValue> = updates
+        .iter()
+        .filter_map(|(k, _)| {
+            let fp = FieldPath::from(*k);
+            player.fields.get(&fp).cloned().map(|v| (fp, v))
+        })
+        .collect();
+    let after_map: BTreeMap<FieldPath, FieldValue> = updates
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let fp = FieldPath::from(k);
+            if before_map.contains_key(&fp) {
+                Some((fp, v))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let label_str = format!("{action_name}: {}", player.name);
+    btn.connect_clicked(move |_| {
+        let mut tx = BTreeMap::new();
+        tx.insert(pid, (before_map.clone(), after_map.clone()));
+        if let Err(err) = st.commit_batch(label_str.clone(), &tx) {
+            st.status_label.set_text(&format!("[ERR] {err}"));
+        }
+    });
+    btn
+}

@@ -6,6 +6,8 @@ pub mod freeze;
 pub mod journal;
 pub mod mock;
 pub mod model;
+pub mod search;
+pub mod target_list;
 pub mod template;
 
 pub use backend::{BackendError, GameBackend};

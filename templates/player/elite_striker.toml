@@ -1,12 +1,31 @@
 name = "Elite Striker"
 kind = "player"
-description = "A striker profile for demo/template workflow testing."
-variables = ["amount"]
+description = "Boosts finishing, composure, off the ball, pace, and ST familiarity (for competent forwards)."
+variables = []
 
 [[rules]]
 field = "attributes.technical.finishing"
 mode = "floor"
 value = { type = "u8", value = 18 }
+position_filter = "position.striker"
+
+[[rules]]
+field = "attributes.mental.composure"
+mode = "floor"
+value = { type = "u8", value = 17 }
+position_filter = "position.striker"
+
+[[rules]]
+field = "attributes.mental.off_the_ball"
+mode = "floor"
+value = { type = "u8", value = 17 }
+position_filter = "position.striker"
+
+[[rules]]
+field = "attributes.physical.pace"
+mode = "floor"
+value = { type = "u8", value = 16 }
+position_filter = "position.striker"
 
 [[rules]]
 field = "position.striker"

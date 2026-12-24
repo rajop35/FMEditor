@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 fmeditor-core = { path = "../fmeditor-core" }
 dirs.workspace = true
 libc.workspace = true

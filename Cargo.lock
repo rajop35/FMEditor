@@ -258,6 +258,7 @@ name = "fmeditor-linux"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "dirs",
  "fmeditor-core",
  "libc",

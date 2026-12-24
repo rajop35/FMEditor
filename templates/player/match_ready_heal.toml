@@ -1,14 +1,44 @@
 name = "Match Ready"
 kind = "player"
-description = "Restore condition values on players with matching demo fields."
+description = "Clears injuries/bans, removes unhappiness, and restores fitness, sharpness, and morale."
 variables = []
 
 [[rules]]
 field = "condition.fitness"
+mode = "floor"
+value = { type = "u8", value = 98 }
+
+[[rules]]
+field = "condition.sharpness"
 mode = "floor"
 value = { type = "u8", value = 95 }
 
 [[rules]]
 field = "condition.morale"
 mode = "floor"
-value = { type = "u8", value = 18 }
+value = { type = "u8", value = 95 }
+
+[[rules]]
+field = "status.injured"
+mode = "set"
+value = { type = "bool", value = false }
+
+[[rules]]
+field = "injury.days_remaining"
+mode = "set"
+value = { type = "u8", value = 0 }
+
+[[rules]]
+field = "status.banned"
+mode = "set"
+value = { type = "bool", value = false }
+
+[[rules]]
+field = "ban.matches_remaining"
+mode = "set"
+value = { type = "u8", value = 0 }
+
+[[rules]]
+field = "status.unhappy"
+mode = "set"
+value = { type = "bool", value = false }

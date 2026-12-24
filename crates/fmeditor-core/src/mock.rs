@@ -158,6 +158,12 @@ impl GameBackend for MockFm26Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        freeze::{FreezeManager, FreezeRule},
+        journal::{EditJournal, FieldChange, JournalBatch},
+        model::attr_20_fields,
+    };
+
     #[test]
     fn deterministic_seed_counts_and_atomic_verification() {
         let backend = MockFm26Backend::new();
@@ -187,5 +193,69 @@ mod tests {
         assert!(backend.apply_batch(&batch).is_err());
         assert_eq!(backend.read_fields(EntityId(1_000), &[path.clone()]).unwrap(), first);
         assert_eq!(backend.read_fields(EntityId(1_001), &[path]).unwrap(), second);
+    }
+
+    #[test]
+    fn all_attribute_preset_freeze_undo_and_reapply_stay_in_sync() {
+        let backend = MockFm26Backend::new();
+        let id = EntityId(1_000);
+        let mut journal = EditJournal::default();
+        let mut freezes = FreezeManager::default();
+
+        let set_all = |target: u8, backend: &MockFm26Backend, journal: &mut EditJournal, freezes: &mut FreezeManager| {
+            let entity = backend.get_entity(id).unwrap();
+            let mut expected = BTreeMap::new();
+            let mut changes = BTreeMap::new();
+            let mut journal_changes = Vec::new();
+            for (field, old) in attr_20_fields(&entity, false) {
+                let new = old.with_numeric(f64::from(target)).unwrap();
+                if old != new {
+                    expected.insert(field.clone(), old.clone());
+                    changes.insert(field.clone(), new.clone());
+                    journal_changes.push(FieldChange { entity_id: id, field, before: old, after: new });
+                }
+            }
+            let transaction = [(id, (expected, changes))].into();
+            backend.apply_batch(&transaction).unwrap();
+            freezes.sync_frozen_values(id, &transaction[&id].1);
+            if !journal_changes.is_empty() {
+                journal.push(JournalBatch::new(format!("ALL {target}"), journal_changes));
+            }
+        };
+
+        set_all(15, &backend, &mut journal, &mut freezes);
+        let entity = backend.get_entity(id).unwrap();
+        let mut freeze_targets = attr_20_fields(&entity, false);
+        for field in ["attributes.ca", "attributes.pa"] {
+            let path = FieldPath::from(field);
+            if let Some(value) = entity.fields.get(&path) {
+                freeze_targets.push((path, value.clone()));
+            }
+        }
+        for (field, value) in freeze_targets {
+            freezes.add(FreezeRule { entity_id: id, field, value });
+        }
+
+        let preset = journal.undo_batch().unwrap();
+        let mut expected = BTreeMap::new();
+        let mut changes = BTreeMap::new();
+        for change in &preset.changes {
+            expected.insert(change.field.clone(), change.after.clone());
+            changes.insert(change.field.clone(), change.before.clone());
+        }
+        backend.apply_batch(&[(id, (expected, changes.clone()))].into()).unwrap();
+        freezes.sync_frozen_values(id, &changes);
+        let undone = backend.get_entity(id).unwrap();
+        for rule in freezes.rules.iter().filter(|rule| rule.entity_id == id) {
+            assert_eq!(undone.fields.get(&rule.field), Some(&rule.value));
+        }
+
+        set_all(20, &backend, &mut journal, &mut freezes);
+        let boosted = backend.get_entity(id).unwrap();
+        for (field, value) in attr_20_fields(&boosted, false) {
+            assert_eq!(value.as_f64(), Some(20.0));
+            assert_eq!(freezes.rules.iter().find(|rule| rule.entity_id == id && rule.field == field).map(|rule| &rule.value), Some(&value));
+            assert!(freezes.drifted(id, &field, &value).is_none());
+        }
     }
 }

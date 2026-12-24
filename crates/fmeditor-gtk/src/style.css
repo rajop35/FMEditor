@@ -1,0 +1,436 @@
+/* =====================================================================
+ * FMEditor 26 // RETRO PITCH TERMINAL THEME (CM 01/02 + FM 2008 vibe)
+ * ===================================================================== */
+
+window,
+.background {
+    background-color: #0b1610;
+    color: #e4efe8;
+    font-family: "Liberation Sans", "DejaVu Sans", sans-serif;
+}
+
+/* Header bar — classic beveled scoreboard strip */
+headerbar {
+    background: linear-gradient(to bottom, #163022, #0f2117);
+    border-bottom: 2px solid #d4af4c;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    min-height: 46px;
+    padding: 2px 8px;
+}
+
+.retro-brand {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-weight: 800;
+    font-size: 14px;
+    letter-spacing: 1.5px;
+    color: #f2cb57;
+}
+
+.retro-subtitle {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: #82a893;
+}
+
+/* Mode LED pills */
+.led-pill {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    padding: 3px 10px;
+    border-radius: 2px;
+    border: 1px solid #2b543d;
+}
+
+.led-demo {
+    background-color: #0e2e1d;
+    border-color: #3be38a;
+    color: #4af297;
+}
+
+.led-ro {
+    background-color: #33270b;
+    border-color: #f2b646;
+    color: #ffd166;
+}
+
+.led-rw {
+    background-color: #361313;
+    border-color: #f05d5e;
+    color: #ff8787;
+}
+
+.led-freeze {
+    background-color: #0c2633;
+    border-color: #4cc9f0;
+    color: #7ae2ff;
+}
+
+.led-freeze-idle {
+    background-color: #162920;
+    border-color: #3d7054;
+    color: #b4d4c2;
+}
+
+.conn-card {
+    background-color: #112218;
+    border: 1px solid #2e5d43;
+    border-radius: 2px;
+    padding: 8px 12px;
+}
+
+.conn-ok {
+    border-left: 4px solid #3be38a;
+}
+
+.conn-warn {
+    border-left: 4px solid #f2b646;
+}
+
+.conn-off {
+    border-left: 4px solid #607d6d;
+}
+
+.conn-val-ok {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 13px;
+    font-weight: 800;
+    color: #5ef7a4;
+}
+
+.conn-val-warn {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 13px;
+    font-weight: 800;
+    color: #ffd166;
+}
+
+.conn-val-off {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 13px;
+    font-weight: 800;
+    color: #a9c4b5;
+}
+
+/* Sidebar */
+.retro-sidebar,
+stacksidebar list {
+    background-color: #0e1c14;
+    border-right: 2px solid #234733;
+    padding: 6px;
+}
+
+stacksidebar row {
+    border-radius: 2px;
+    margin: 2px 2px;
+    padding: 8px 10px;
+    border: 1px solid transparent;
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    color: #a8c7b5;
+}
+
+stacksidebar row:hover {
+    background-color: #172f22;
+    border-color: #2e5c42;
+    color: #e9f5ee;
+}
+
+stacksidebar row:selected {
+    background-color: #1c3d2b;
+    border: 1px solid #d4af4c;
+    color: #f2cb57;
+    box-shadow: inset 3px 0 0 #f2cb57;
+}
+
+/* Headings & labels */
+.retro-heading {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    color: #f2cb57;
+}
+
+.retro-section {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+    color: #f2cb57;
+}
+
+.retro-dim {
+    color: #8eb09c;
+    font-size: 12px;
+}
+
+.retro-mono {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 12px;
+}
+
+.retro-banner {
+    background: linear-gradient(to right, #142b1e, #0f2117);
+    border: 1px solid #2d5940;
+    border-left: 4px solid #d4af4c;
+    border-radius: 2px;
+    padding: 12px 14px;
+}
+
+/* Cards & recessed panels */
+.retro-panel {
+    background-color: #12241a;
+    border: 1px solid #28503a;
+    border-radius: 2px;
+    padding: 12px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.retro-stat {
+    background: linear-gradient(to bottom, #162e21, #102118);
+    border: 1px solid #2e5d43;
+    border-top: 2px solid #d4af4c;
+    border-radius: 2px;
+    padding: 10px 14px;
+}
+
+.retro-stat-value {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 22px;
+    font-weight: 800;
+    color: #f2cb57;
+}
+
+.retro-stat-label {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: #8eb09c;
+}
+
+/* List boxes */
+.retro-list {
+    background-color: #0e1c14;
+    border: 1px solid #28503a;
+    border-radius: 2px;
+}
+
+.retro-list row {
+    border-bottom: 1px solid #173022;
+    padding: 4px 6px;
+    color: #dcebe2;
+}
+
+.retro-list row:hover {
+    background-color: #162e21;
+}
+
+.retro-list row:selected {
+    background-color: #1e422e;
+    box-shadow: inset 3px 0 0 #3be38a;
+    color: #ffffff;
+}
+
+/* Buttons — crisp beveled retro style */
+button {
+    border-radius: 2px;
+    border: 1px solid #35694c;
+    background: linear-gradient(to bottom, #1a3828, #12281c);
+    color: #e4f2ea;
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    padding: 5px 10px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+button:hover {
+    background: linear-gradient(to bottom, #234a35, #183525);
+    border-color: #f2cb57;
+    color: #fff8dc;
+}
+
+button:disabled {
+    opacity: 0.45;
+}
+
+button.retro-accent {
+    background: linear-gradient(to bottom, #237a4b, #185735);
+    border-color: #49e594;
+    color: #ffffff;
+}
+
+button.retro-accent:hover {
+    background: linear-gradient(to bottom, #2a945b, #1d6b41);
+    border-color: #f2cb57;
+}
+
+button.retro-gold {
+    background: linear-gradient(to bottom, #967724, #6d5516);
+    border-color: #f2cb57;
+    color: #fff9e6;
+}
+
+button.retro-danger {
+    background: linear-gradient(to bottom, #7a2424, #571818);
+    border-color: #f05d5e;
+    color: #ffecec;
+}
+
+button.retro-freeze-on {
+    background: linear-gradient(to bottom, #125870, #0b3c4d);
+    border-color: #5cd6ff;
+    color: #d6f6ff;
+}
+
+/* Inputs */
+entry,
+spinbutton text,
+combobox button {
+    background-color: #0b1610;
+    border: 1px solid #2e5d43;
+    border-radius: 2px;
+    color: #eef7f1;
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 12px;
+    padding-left: 6px;
+    padding-right: 6px;
+}
+
+entry:focus,
+spinbutton:focus-within {
+    border-color: #f2cb57;
+}
+
+/* Notebook tabs (Player / Club / Journal tabs) */
+notebook header {
+    background-color: #0e1c14;
+    border-bottom: 1px solid #2b543d;
+}
+
+notebook tab {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    color: #9ab9a7;
+    padding: 6px 12px;
+    border-radius: 2px 2px 0 0;
+    border: 1px solid transparent;
+    border-bottom: none;
+}
+
+notebook tab:checked {
+    background-color: #162e21;
+    border-color: #d4af4c;
+    color: #f2cb57;
+}
+
+/* Classic CM/FM 1-20 attribute boxes */
+.attr-row {
+    background-color: #0f1e16;
+    border: 1px solid #1f402e;
+    border-radius: 2px;
+    padding: 3px 6px;
+}
+
+.attr-badge {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-weight: 800;
+    font-size: 12px;
+    min-width: 28px;
+    padding: 2px 5px;
+    border-radius: 2px;
+}
+
+.attr-poor {
+    background-color: #361414;
+    border: 1px solid #a83c3c;
+    color: #ff8c8c;
+}
+
+.attr-mid {
+    background-color: #192b22;
+    border: 1px solid #446955;
+    color: #c2d9cc;
+}
+
+.attr-good {
+    background-color: #382e0e;
+    border: 1px solid #d4af4c;
+    color: #ffe073;
+}
+
+.attr-elite {
+    background-color: #0e3821;
+    border: 1px solid #3be38a;
+    color: #5ef7a4;
+}
+
+/* Status chips */
+.chip {
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 10px;
+    font-weight: 800;
+    padding: 1px 5px;
+    border-radius: 2px;
+}
+
+.chip-inj { background-color: #4a1515; border: 1px solid #f05d5e; color: #ff9999; }
+.chip-ban { background-color: #4a2d0d; border: 1px solid #f29d35; color: #ffd08a; }
+.chip-unh { background-color: #33204a; border: 1px solid #b388ff; color: #dfd0ff; }
+.chip-loan { background-color: #0e2e4a; border: 1px solid #5cb8ff; color: #b5e0ff; }
+.chip-ok { background-color: #0e331f; border: 1px solid #3be38a; color: #7ef7b4; }
+.chip-gold { background-color: #382d0d; border: 1px solid #d4af4c; color: #ffe073; }
+
+/* Diff dialog colors */
+.diff-changed { color: #5ef7a4; font-family: "Liberation Mono", "DejaVu Sans Mono", monospace; }
+.diff-clamped { color: #ffd166; font-family: "Liberation Mono", "DejaVu Sans Mono", monospace; }
+.diff-skipped { color: #ff8c8c; font-family: "Liberation Mono", "DejaVu Sans Mono", monospace; }
+.diff-unchanged { color: #6c8a79; font-family: "Liberation Mono", "DejaVu Sans Mono", monospace; }
+
+/* Kit swatch */
+.kit-swatch {
+    border: 2px solid #d4af4c;
+    border-radius: 2px;
+    min-width: 64px;
+    min-height: 44px;
+}
+
+/* Footer status strip */
+.retro-statusbar {
+    background-color: #09120d;
+    border-top: 1px solid #234733;
+    padding: 4px 12px;
+    font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+    color: #88aa96;
+}
+
+/* Scrollbar styling */
+scrollbar slider {
+    background-color: #2c573f;
+    border-radius: 1px;
+    min-width: 8px;
+    min-height: 8px;
+}
+
+scrollbar slider:hover {
+    background-color: #d4af4c;
+}
+
+separator {
+    background-color: #234733;
+}
+
+/* Diagnostic severity text */
+.diag-info { color: #7ae2ff; font-family: "Liberation Mono", "DejaVu Sans Mono", monospace; }
+.diag-warning { color: #ffd166; font-family: "Liberation Mono", "DejaVu Sans Mono", monospace; }
+.diag-error { color: #ff8c8c; font-family: "Liberation Mono", "DejaVu Sans Mono", monospace; }

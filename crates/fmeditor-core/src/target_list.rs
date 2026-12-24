@@ -1,0 +1,255 @@
+use crate::model::{Entity, EntityKind, FieldValue};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetEntry {
+    pub name: String,
+    #[serde(default)]
+    pub uid: Option<i64>,
+}
+
+impl TargetEntry {
+    pub fn from_entity(entity: &Entity) -> Self {
+        let uid = entity.field("uid").and_then(FieldValue::as_f64).map(|v| v as i64);
+        Self {
+            name: entity.name.clone(),
+            uid,
+        }
+    }
+
+    pub fn matches(&self, entity: &Entity) -> bool {
+        if let (Some(want_uid), Some(have_uid)) = (
+            self.uid,
+            entity.field("uid").and_then(FieldValue::as_f64).map(|v| v as i64),
+        ) {
+            if want_uid > 0 && want_uid == have_uid {
+                return true;
+            }
+        }
+        entity.name.eq_ignore_ascii_case(&self.name)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetList {
+    pub name: String,
+    #[serde(default)]
+    pub kind: Option<EntityKind>,
+    #[serde(default)]
+    pub entries: Vec<TargetEntry>,
+}
+
+impl TargetList {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            kind: None,
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn with_kind(name: impl Into<String>, kind: EntityKind) -> Self {
+        Self {
+            name: name.into(),
+            kind: Some(kind),
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn try_add_entity(&mut self, entity: &Entity) -> Result<bool, String> {
+        if self.entries.is_empty() {
+            self.kind = Some(entity.kind);
+        } else {
+            match self.kind {
+                Some(kind) if kind != entity.kind => {
+                    return Err(format!(
+                        "List '{}' already holds {:?}(s); cannot add a {:?}.",
+                        self.name, kind, entity.kind
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "List '{}' has entries but no known entity type; clear it before adding a {:?}.",
+                        self.name, entity.kind
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+
+        if self.entries.iter().any(|entry| entry.matches(entity)) {
+            return Ok(false);
+        }
+        self.entries.push(TargetEntry::from_entity(entity));
+        Ok(true)
+    }
+
+    pub fn remove_by_name(&mut self, name: &str) {
+        self.entries.retain(|e| !e.name.eq_ignore_ascii_case(name));
+        if self.entries.is_empty() {
+            self.kind = None;
+        }
+    }
+
+    pub fn clear_entries(&mut self) {
+        self.entries.clear();
+        self.kind = None;
+    }
+
+    pub fn resolve<'a>(&self, entities: &'a [Entity]) -> Vec<&'a Entity> {
+        let Some(kind) = self.kind else {
+            return Vec::new();
+        };
+        entities
+            .iter()
+            .filter(|e| e.kind == kind && self.entries.iter().any(|t| t.matches(e)))
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetListStore {
+    #[serde(default)]
+    pub lists: Vec<TargetList>,
+}
+
+impl TargetListStore {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        Ok(toml::from_str(&fs::read_to_string(path)?)?)
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        fs::rename(tmp, path)?;
+        Ok(())
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut TargetList> {
+        self.lists.iter_mut().find(|l| l.name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn get(&self, name: &str) -> Option<&TargetList> {
+        self.lists.iter().find(|l| l.name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn delete(&mut self, name: &str) {
+        self.lists.retain(|l| !l.name.eq_ignore_ascii_case(name));
+    }
+}
+
+pub fn default_target_lists_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|p| p.join("fmeditor/target_lists.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{EntityId, FieldPath};
+
+    fn entity(id: u32, kind: EntityKind, name: &str, uid: Option<i64>) -> Entity {
+        let fields = uid
+            .map(|uid| [(FieldPath::from("uid"), FieldValue::I64(uid))].into())
+            .unwrap_or_default();
+        Entity {
+            id: EntityId(id),
+            kind,
+            name: name.into(),
+            fields,
+        }
+    }
+
+    #[test]
+    fn target_list_matches_by_uid_or_name_and_roundtrips() {
+        let mut store = TargetListStore::default();
+        let mut list = TargetList::new("La Liga Giants");
+        assert!(list.try_add_entity(&entity(1, EntityKind::Club, "Barcelona", Some(1708))).unwrap());
+        assert!(list.try_add_entity(&entity(2, EntityKind::Club, "Atlético Madrid", Some(1687))).unwrap());
+        assert!(!list.try_add_entity(&entity(3, EntityKind::Club, "FC Barcelona", Some(1708))).unwrap());
+        assert_eq!(list.entries.len(), 2);
+
+        let mut name_dedup = TargetList::new("Name fallback");
+        assert!(name_dedup.try_add_entity(&entity(4, EntityKind::Staff, "Coach", None)).unwrap());
+        assert!(!name_dedup.try_add_entity(&entity(5, EntityKind::Staff, "cOaCh", None)).unwrap());
+        store.lists.push(list);
+
+        let serialized = toml::to_string_pretty(&store).unwrap();
+        let reloaded: TargetListStore = toml::from_str(&serialized).unwrap();
+        assert_eq!(reloaded, store);
+
+        let barca = entity(99, EntityKind::Club, "Barcelona", Some(1708));
+        assert_eq!(reloaded.lists[0].resolve(&[barca]).len(), 1);
+    }
+
+    #[test]
+    fn empty_list_locks_to_first_added_entity_kind() {
+        let mut list = TargetList::new("My targets");
+        assert_eq!(list.kind, None);
+        assert!(list.resolve(&[entity(1, EntityKind::Player, "A Player", Some(10))]).is_empty());
+        assert!(list.try_add_entity(&entity(1, EntityKind::Player, "A Player", Some(10))).unwrap());
+        assert_eq!(list.kind, Some(EntityKind::Player));
+    }
+
+    #[test]
+    fn non_empty_list_rejects_other_entity_kinds_without_mutating() {
+        let mut list = TargetList::new("Players");
+        list.try_add_entity(&entity(1, EntityKind::Player, "A Player", Some(10))).unwrap();
+        let original = list.clone();
+
+        assert!(list.try_add_entity(&entity(2, EntityKind::Club, "A Club", Some(20))).is_err());
+        assert_eq!(list, original);
+        assert!(list.try_add_entity(&entity(3, EntityKind::Staff, "A Staff Member", Some(30))).is_err());
+        assert_eq!(list, original);
+    }
+
+    #[test]
+    fn removing_or_clearing_last_entry_resets_kind() {
+        let mut list = TargetList::new("Flexible");
+        list.try_add_entity(&entity(1, EntityKind::Player, "A Player", Some(10))).unwrap();
+        list.remove_by_name("a player");
+        assert_eq!(list.kind, None);
+        assert!(list.try_add_entity(&entity(2, EntityKind::Club, "A Club", Some(20))).unwrap());
+        assert_eq!(list.kind, Some(EntityKind::Club));
+
+        list.clear_entries();
+        assert_eq!(list.kind, None);
+        assert!(list.try_add_entity(&entity(3, EntityKind::Club, "A New Club", Some(30))).unwrap());
+        assert_eq!(list.kind, Some(EntityKind::Club));
+    }
+
+    #[test]
+    fn legacy_kind_string_deserializes_as_some() {
+        let old_file = r#"
+            [[lists]]
+            name = "La Liga"
+            kind = "club"
+
+            [[lists.entries]]
+            name = "Barcelona"
+            uid = 1708
+        "#;
+        let store: TargetListStore = toml::from_str(old_file).unwrap();
+        assert_eq!(store.lists[0].kind, Some(EntityKind::Club));
+        assert_eq!(store.lists[0].entries[0].uid, Some(1708));
+    }
+
+    #[test]
+    fn empty_list_without_kind_roundtrips() {
+        let store = TargetListStore {
+            lists: vec![TargetList::new("Flexible")],
+        };
+        let encoded = toml::to_string(&store).unwrap();
+        let decoded: TargetListStore = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded, store);
+    }
+}

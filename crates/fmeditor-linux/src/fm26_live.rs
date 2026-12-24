@@ -1,0 +1,789 @@
+//! Live Football Manager 26 (`game_plugin.dll`) memory backend for Linux (Wine/Proton).
+//!
+//! Field offsets, `.sdata` / entity-array RVAs, and encoding formulas for the FM26
+//! 2026-10 patch build are derived from `barak14/fm-editor` (GPL-3.0-or-later):
+//!   https://github.com/barak14/fm-editor
+//!   - `docs/fm26/memory-layout.md`
+//!   - `src/fields/fm26/{mod,player,staff,club}.rs`
+//!
+//! Writes always perform pre-write byte verification via `process_vm_readv` and roll
+//! back prior writes in the batch if a subsequent write fails.
+
+use crate::{
+    discovery::ProcessCandidate,
+    memory::{read_memory, write_memory},
+};
+use fmeditor_core::{
+    backend::{AttachmentInfo, BackendError, BackendMode, Diagnostic, GameBackend},
+    model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
+};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::RwLock,
+};
+
+// FM26 2026-10 patch entity pointer-array RVAs relative to `game_plugin.dll` base.
+pub const RVA_PLAYERS_DATA: u64 = 0x4E4_9678;
+pub const RVA_PLAYERS_END: u64 = 0x4E4_9680;
+pub const RVA_STAFF_DATA: u64 = 0x4E4_96C0;
+pub const RVA_STAFF_END: u64 = 0x4E4_96C8;
+pub const RVA_CLUBS_DATA: u64 = 0x4E4_9830;
+pub const RVA_CLUBS_END: u64 = 0x4E4_9838;
+
+const PLAYER_STRUCT_SIZE: usize = 0x3E0;
+const STAFF_STRUCT_SIZE: usize = 0x240;
+const CLUB_READ_SIZE: usize = 0x180;
+
+const TAG_PLAYER: u32 = 0x1000_0000;
+const TAG_STAFF: u32 = 0x2000_0000;
+const TAG_CLUB: u32 = 0x3000_0000;
+
+#[derive(Debug, Clone, Copy)]
+enum FieldEncoding {
+    /// Raw u8 value displayed 1:1 (positions, personality, morale, facilities).
+    DirectU8 { max: u8 },
+    /// Encoded u8 attribute: `displayed = (raw + 2) / 5`, inverse `raw = displayed * 5 - 2`.
+    EncodedU8,
+    /// Little-endian u16 (CA, PA, reputations).
+    U16 { max: u16 },
+    /// Little-endian i32 (balance, transfer budget, wage budget).
+    I32,
+    /// Little-endian u32 (contract wage, UID).
+    U32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LiveAddr {
+    address: u64,
+    encoding: FieldEncoding,
+}
+
+impl LiveAddr {
+    fn byte_len(&self) -> usize {
+        match self.encoding {
+            FieldEncoding::DirectU8 { .. } | FieldEncoding::EncodedU8 => 1,
+            FieldEncoding::U16 { .. } => 2,
+            FieldEncoding::I32 | FieldEncoding::U32 => 4,
+        }
+    }
+
+    fn decode(&self, bytes: &[u8]) -> Option<FieldValue> {
+        match self.encoding {
+            FieldEncoding::DirectU8 { .. } => Some(FieldValue::U8(*bytes.first()?)),
+            FieldEncoding::EncodedU8 => Some(FieldValue::U8((*bytes.first()? as u16 + 2) as u8 / 5)),
+            FieldEncoding::U16 { .. } => Some(FieldValue::I32(i32::from(u16::from_le_bytes(
+                bytes.get(..2)?.try_into().ok()?,
+            )))),
+            FieldEncoding::I32 => Some(FieldValue::I64(i64::from(i32::from_le_bytes(
+                bytes.get(..4)?.try_into().ok()?,
+            )))),
+            FieldEncoding::U32 => Some(FieldValue::I64(i64::from(u32::from_le_bytes(
+                bytes.get(..4)?.try_into().ok()?,
+            )))),
+        }
+    }
+
+    fn encode(&self, value: &FieldValue) -> Result<Vec<u8>, BackendError> {
+        let num = value
+            .as_f64()
+            .ok_or_else(|| BackendError::Other("expected numeric value".into()))?;
+        Ok(match self.encoding {
+            FieldEncoding::DirectU8 { max } => {
+                vec![num.round().clamp(0.0, f64::from(max)) as u8]
+            }
+            FieldEncoding::EncodedU8 => {
+                let disp = num.round().clamp(1.0, 20.0) as u8;
+                let raw = disp.saturating_mul(5).saturating_sub(2).min(98);
+                vec![raw]
+            }
+            FieldEncoding::U16 { max } => {
+                let v = num.round().clamp(0.0, f64::from(max)) as u16;
+                v.to_le_bytes().to_vec()
+            }
+            FieldEncoding::I32 => {
+                let v = num
+                    .round()
+                    .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+                v.to_le_bytes().to_vec()
+            }
+            FieldEncoding::U32 => {
+                let v = num.round().clamp(0.0, f64::from(u32::MAX)) as u32;
+                v.to_le_bytes().to_vec()
+            }
+        })
+    }
+}
+
+struct LiveCache {
+    players: Vec<Entity>,
+    staff: Vec<Entity>,
+    clubs: Vec<Entity>,
+    by_id: HashMap<EntityId, usize>,
+    kind_by_id: HashMap<EntityId, EntityKind>,
+    addrs: HashMap<EntityId, BTreeMap<FieldPath, LiveAddr>>,
+}
+
+pub struct Fm26LiveBackend {
+    candidate: ProcessCandidate,
+    base: u64,
+    mode: BackendMode,
+    cache: RwLock<LiveCache>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+const PLAYER_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
+    // Technical
+    ("attributes.technical.crossing", 0x015F, FieldEncoding::EncodedU8),
+    ("attributes.technical.dribbling", 0x0160, FieldEncoding::EncodedU8),
+    ("attributes.technical.finishing", 0x0161, FieldEncoding::EncodedU8),
+    ("attributes.technical.heading", 0x0162, FieldEncoding::EncodedU8),
+    ("attributes.technical.long_shots", 0x0163, FieldEncoding::EncodedU8),
+    ("attributes.technical.marking", 0x0164, FieldEncoding::EncodedU8),
+    ("attributes.technical.passing", 0x0166, FieldEncoding::EncodedU8),
+    ("attributes.technical.tackling", 0x0168, FieldEncoding::EncodedU8),
+    ("attributes.technical.first_touch", 0x0175, FieldEncoding::EncodedU8),
+    ("attributes.technical.technique", 0x0176, FieldEncoding::EncodedU8),
+    ("attributes.technical.corners", 0x017A, FieldEncoding::EncodedU8),
+    ("attributes.technical.long_throws", 0x017D, FieldEncoding::EncodedU8),
+    ("attributes.technical.free_kicks", 0x0182, FieldEncoding::EncodedU8),
+    ("attributes.technical.penalty_taking", 0x0167, FieldEncoding::EncodedU8),
+    ("attributes.technical.versatility", 0x0190, FieldEncoding::EncodedU8),
+    // Mental
+    ("attributes.mental.off_the_ball", 0x0165, FieldEncoding::EncodedU8),
+    ("attributes.mental.vision", 0x0169, FieldEncoding::EncodedU8),
+    ("attributes.mental.anticipation", 0x0170, FieldEncoding::EncodedU8),
+    ("attributes.mental.decisions", 0x0171, FieldEncoding::EncodedU8),
+    ("attributes.mental.positioning", 0x0173, FieldEncoding::EncodedU8),
+    ("attributes.mental.flair", 0x0179, FieldEncoding::EncodedU8),
+    ("attributes.mental.teamwork", 0x017B, FieldEncoding::EncodedU8),
+    ("attributes.mental.work_rate", 0x017C, FieldEncoding::EncodedU8),
+    ("attributes.mental.leadership", 0x0187, FieldEncoding::EncodedU8),
+    ("attributes.mental.bravery", 0x018A, FieldEncoding::EncodedU8),
+    ("attributes.mental.aggression", 0x018C, FieldEncoding::EncodedU8),
+    ("attributes.mental.determination", 0x0192, FieldEncoding::EncodedU8),
+    ("attributes.mental.composure", 0x0193, FieldEncoding::EncodedU8),
+    ("attributes.mental.concentration", 0x0194, FieldEncoding::EncodedU8),
+    // Physical
+    ("attributes.physical.acceleration", 0x0181, FieldEncoding::EncodedU8),
+    ("attributes.physical.strength", 0x0183, FieldEncoding::EncodedU8),
+    ("attributes.physical.stamina", 0x0184, FieldEncoding::EncodedU8),
+    ("attributes.physical.pace", 0x0185, FieldEncoding::EncodedU8),
+    ("attributes.physical.jumping_reach", 0x0186, FieldEncoding::EncodedU8),
+    ("attributes.physical.balance", 0x0189, FieldEncoding::EncodedU8),
+    ("attributes.physical.agility", 0x018D, FieldEncoding::EncodedU8),
+    ("attributes.physical.natural_fitness", 0x0191, FieldEncoding::EncodedU8),
+    // Goalkeeping
+    ("attributes.goalkeeping.handling", 0x016A, FieldEncoding::EncodedU8),
+    ("attributes.goalkeeping.aerial_reach", 0x016B, FieldEncoding::EncodedU8),
+    ("attributes.goalkeeping.command_of_area", 0x016C, FieldEncoding::EncodedU8),
+    ("attributes.goalkeeping.communication", 0x016D, FieldEncoding::EncodedU8),
+    ("attributes.goalkeeping.kicking", 0x016E, FieldEncoding::EncodedU8),
+    ("attributes.goalkeeping.throwing", 0x016F, FieldEncoding::EncodedU8),
+    ("attributes.goalkeeping.one_on_ones", 0x0172, FieldEncoding::EncodedU8),
+    ("attributes.goalkeeping.reflexes", 0x0174, FieldEncoding::EncodedU8),
+    ("attributes.goalkeeping.eccentricity", 0x017E, FieldEncoding::EncodedU8),
+    ("attributes.goalkeeping.rushing_out", 0x017F, FieldEncoding::EncodedU8),
+    ("attributes.goalkeeping.punching", 0x0180, FieldEncoding::EncodedU8),
+    // Footedness
+    ("footedness.left", 0x0177, FieldEncoding::EncodedU8),
+    ("footedness.right", 0x0178, FieldEncoding::EncodedU8),
+    // Hidden / Personality (direct 1..20)
+    ("attributes.hidden.adaptability", 0x02F8, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.ambition", 0x02F9, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.loyalty", 0x02FA, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.pressure", 0x02FB, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.professionalism", 0x02FC, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.sportsmanship", 0x02FD, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.temperament", 0x02FE, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.controversy", 0x02FF, FieldEncoding::DirectU8 { max: 20 }),
+    // Positions (direct 1..20)
+    ("position.goalkeeper", 0x0150, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.left_back", 0x0152, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.centre_back", 0x0153, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.right_back", 0x0154, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.defensive_midfield", 0x0155, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.left_midfield", 0x0156, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.central_midfield", 0x0157, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.right_midfield", 0x0158, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.attacking_midfield_left", 0x0159, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.attacking_midfield_centre", 0x015A, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.attacking_midfield_right", 0x015B, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.striker", 0x015C, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.wing_back_left", 0x015D, FieldEncoding::DirectU8 { max: 20 }),
+    ("position.wing_back_right", 0x015E, FieldEncoding::DirectU8 { max: 20 }),
+    // Core ability & morale (FM26 morale is 1..20 direct)
+    ("attributes.ca", 0x0264, FieldEncoding::U16 { max: 200 }),
+    ("attributes.pa", 0x0266, FieldEncoding::U16 { max: 200 }),
+    ("condition.morale", 0x026C, FieldEncoding::DirectU8 { max: 20 }),
+    ("contract.wage", 0x0248, FieldEncoding::U32),
+    ("reputation", 0x0260, FieldEncoding::U16 { max: 10_000 }),
+];
+
+const STAFF_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
+    ("attributes.coaching", 0x032, FieldEncoding::EncodedU8),
+    ("attributes.tactical", 0x037, FieldEncoding::EncodedU8),
+    ("attributes.working_with_youngsters", 0x01C, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.judging_ability", 0x02C, FieldEncoding::EncodedU8),
+    ("attributes.judging_potential", 0x02D, FieldEncoding::EncodedU8),
+    ("attributes.man_management", 0x02E, FieldEncoding::EncodedU8),
+    ("attributes.motivating", 0x02F, FieldEncoding::EncodedU8),
+    ("attributes.discipline", 0x014, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.adaptability", 0x170, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.ca", 0x0DA, FieldEncoding::U16 { max: 200 }),
+    ("attributes.pa", 0x0DC, FieldEncoding::U16 { max: 200 }),
+    ("reputation", 0x0D6, FieldEncoding::U16 { max: 10_000 }),
+];
+
+fn valid_ptr(p: u64) -> bool {
+    (0x1_0000..0x7FFF_FFFF_FFFF).contains(&p)
+}
+
+fn read_u64(pid: u32, addr: u64) -> Option<u64> {
+    let bytes = read_memory(pid, addr, 8).ok()?;
+    Some(u64::from_le_bytes(bytes.try_into().ok()?))
+}
+
+fn read_u32(pid: u32, addr: u64) -> Option<u32> {
+    let bytes = read_memory(pid, addr, 4).ok()?;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+}
+
+fn read_fm_string(pid: u32, ptr: u64, memo: &mut HashMap<u64, String>) -> Option<String> {
+    if !valid_ptr(ptr) {
+        return None;
+    }
+    if let Some(cached) = memo.get(&ptr) {
+        return Some(cached.clone());
+    }
+    let len = read_u32(pid, ptr)? as usize;
+    if len == 0 || len > 180 {
+        return None;
+    }
+    let bytes = read_memory(pid, ptr + 4, len).ok()?;
+    let s = String::from_utf8(bytes).ok()?;
+    memo.insert(ptr, s.clone());
+    Some(s)
+}
+
+fn read_sub_name(pid: u32, ptr: u64, memo: &mut HashMap<u64, String>) -> Option<String> {
+    if !valid_ptr(ptr) {
+        return None;
+    }
+    let p0 = read_u64(pid, ptr)?;
+    read_fm_string(pid, p0, memo)
+}
+
+fn slice_u64(buf: &[u8], off: usize) -> u64 {
+    buf.get(off..off + 8)
+        .and_then(|s| s.try_into().ok())
+        .map(u64::from_le_bytes)
+        .unwrap_or(0)
+}
+
+fn slice_u32(buf: &[u8], off: usize) -> u32 {
+    buf.get(off..off + 4)
+        .and_then(|s| s.try_into().ok())
+        .map(u32::from_le_bytes)
+        .unwrap_or(0)
+}
+
+fn slice_i32(buf: &[u8], off: usize) -> i32 {
+    buf.get(off..off + 4)
+        .and_then(|s| s.try_into().ok())
+        .map(i32::from_le_bytes)
+        .unwrap_or(0)
+}
+
+fn slice_u16(buf: &[u8], off: usize) -> u16 {
+    buf.get(off..off + 2)
+        .and_then(|s| s.try_into().ok())
+        .map(u16::from_le_bytes)
+        .unwrap_or(0)
+}
+
+fn read_array_ptrs(pid: u32, base: u64, rva_data: u64, rva_end: u64) -> anyhow::Result<Vec<u64>> {
+    let hdr = read_memory(pid, base + rva_data, 16)?;
+    let _ = rva_end;
+    let data = u64::from_le_bytes(hdr[..8].try_into().unwrap());
+    let end = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
+    anyhow::ensure!(valid_ptr(data) && valid_ptr(end) && end >= data, "invalid entity vector header");
+    let bytes_len = (end - data) as usize;
+    anyhow::ensure!(bytes_len % 8 == 0 && bytes_len / 8 < 2_000_000, "unexpected entity vector length");
+    let raw = read_memory(pid, data, bytes_len)?;
+    Ok(raw
+        .chunks_exact(8)
+        .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+        .collect())
+}
+
+fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(LiveCache, Vec<Diagnostic>)> {
+    let mut name_memo: HashMap<u64, String> = HashMap::with_capacity(16_384);
+    let mut club_name_by_ptr: HashMap<u64, String> = HashMap::with_capacity(8_192);
+
+    let mut players = Vec::new();
+    let mut staff = Vec::new();
+    let mut clubs = Vec::new();
+    let mut by_id = HashMap::new();
+    let mut kind_by_id = HashMap::new();
+    let mut addrs = HashMap::new();
+
+    // 1. Load Clubs (so we can map club pointers to names cleanly).
+    let club_ptrs = read_array_ptrs(pid, base, RVA_CLUBS_DATA, RVA_CLUBS_END)?;
+    for (idx, ptr) in club_ptrs.iter().copied().enumerate() {
+        if !valid_ptr(ptr) {
+            continue;
+        }
+        let Ok(buf) = read_memory(pid, ptr, CLUB_READ_SIZE) else { continue };
+        let name = read_fm_string(pid, slice_u64(&buf, 0xC0), &mut name_memo)
+            .or_else(|| read_fm_string(pid, slice_u64(&buf, 0xC8), &mut name_memo));
+        let Some(name) = name else { continue };
+        if name.trim().is_empty() {
+            continue;
+        }
+        club_name_by_ptr.insert(ptr, name.clone());
+
+        let uid = slice_u32(&buf, 0x0C);
+        let id = EntityId(TAG_CLUB | (idx as u32));
+        let mut fields = BTreeMap::new();
+        let mut fmap = BTreeMap::new();
+        fields.insert(FieldPath::from("uid"), FieldValue::I64(i64::from(uid)));
+
+        let info_ptr = slice_u64(&buf, 0x100);
+        if valid_ptr(info_ptr) {
+            if let Ok(ibuf) = read_memory(pid, info_ptr, 0x128) {
+                for (key, off) in [
+                    ("facilities.youth", 0x118usize),
+                    ("facilities.training", 0x123),
+                    ("facilities.medical", 0x124),
+                    ("facilities.recruitment", 0x125),
+                ] {
+                    if let Some(&v) = ibuf.get(off) {
+                        if (1..=20).contains(&v) {
+                            fields.insert(FieldPath::from(key), FieldValue::U8(v));
+                            fmap.insert(
+                                FieldPath::from(key),
+                                LiveAddr {
+                                    address: info_ptr + off as u64,
+                                    encoding: FieldEncoding::DirectU8 { max: 20 },
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let fin_ptr = slice_u64(&buf, 0x150);
+        if valid_ptr(fin_ptr) {
+            if let Ok(fbuf) = read_memory(pid, fin_ptr, 0x50) {
+                let bal = slice_i32(&fbuf, 0x14);
+                fields.insert(FieldPath::from("finances.balance"), FieldValue::I64(i64::from(bal)));
+                fmap.insert(
+                    FieldPath::from("finances.balance"),
+                    LiveAddr {
+                        address: fin_ptr + 0x14,
+                        encoding: FieldEncoding::I32,
+                    },
+                );
+                let bgt_ptr = slice_u64(&fbuf, 0x48);
+                if valid_ptr(bgt_ptr) {
+                    if let Ok(bbuf) = read_memory(pid, bgt_ptr, 0x14) {
+                        let tb = slice_i32(&bbuf, 0x04);
+                        let tr = slice_i32(&bbuf, 0x08);
+                        let wb = slice_i32(&bbuf, 0x0C);
+                        // Guard against lower-tier/reserve clubs reusing non-budget memory (observed wb == uid + 1).
+                        if tb >= 0 && wb > 0 && wb as u32 != uid.saturating_add(1) {
+                            fields.insert(FieldPath::from("finances.transfer_budget"), FieldValue::I64(i64::from(tb)));
+                            fmap.insert(FieldPath::from("finances.transfer_budget"), LiveAddr { address: bgt_ptr + 0x04, encoding: FieldEncoding::I32 });
+                            fields.insert(FieldPath::from("finances.transfer_remaining"), FieldValue::I64(i64::from(tr)));
+                            fmap.insert(FieldPath::from("finances.transfer_remaining"), LiveAddr { address: bgt_ptr + 0x08, encoding: FieldEncoding::I32 });
+                            fields.insert(FieldPath::from("finances.wage_budget"), FieldValue::I64(i64::from(wb)));
+                            fmap.insert(FieldPath::from("finances.wage_budget"), LiveAddr { address: bgt_ptr + 0x0C, encoding: FieldEncoding::I32 });
+                        }
+                    }
+                }
+            }
+        }
+
+        let pos = clubs.len();
+        by_id.insert(id, pos);
+        kind_by_id.insert(id, EntityKind::Club);
+        addrs.insert(id, fmap);
+        clubs.push(Entity {
+            id,
+            kind: EntityKind::Club,
+            name,
+            fields,
+        });
+    }
+
+    // 2. Load Players.
+    let player_ptrs = read_array_ptrs(pid, base, RVA_PLAYERS_DATA, RVA_PLAYERS_END)?;
+    let mut team_club_memo: HashMap<u64, String> = HashMap::with_capacity(8_192);
+    for (idx, ptr) in player_ptrs.iter().copied().enumerate() {
+        if !valid_ptr(ptr) {
+            continue;
+        }
+        let Ok(buf) = read_memory(pid, ptr, PLAYER_STRUCT_SIZE) else { continue };
+        let ca = slice_u16(&buf, 0x0264);
+        let pa = slice_u16(&buf, 0x0266);
+        if ca > 200 || pa > 200 || (ca == 0 && pa == 0) {
+            continue;
+        }
+        let raw_name = read_fm_string(pid, slice_u64(&buf, 0x2C8), &mut name_memo)
+            .or_else(|| {
+                let f = read_sub_name(pid, slice_u64(&buf, 0x2D8), &mut name_memo).unwrap_or_default();
+                let l = read_sub_name(pid, slice_u64(&buf, 0x2E0), &mut name_memo).unwrap_or_default();
+                let both = format!("{f} {l}").trim().to_owned();
+                (!both.is_empty()).then_some(both)
+            })
+            .or_else(|| read_fm_string(pid, slice_u64(&buf, 0x3C0), &mut name_memo))
+            .or_else(|| {
+                let f = read_sub_name(pid, slice_u64(&buf, 0x3D0), &mut name_memo).unwrap_or_default();
+                let l = read_sub_name(pid, slice_u64(&buf, 0x3D8), &mut name_memo).unwrap_or_default();
+                let both = format!("{f} {l}").trim().to_owned();
+                (!both.is_empty()).then_some(both)
+            });
+        let Some(base_name) = raw_name else { continue };
+
+        let team_ptr = slice_u64(&buf, 0x130);
+        let club_name = if valid_ptr(team_ptr) {
+            if let Some(cached) = team_club_memo.get(&team_ptr) {
+                cached.clone()
+            } else {
+                let cname = read_u64(pid, team_ptr + 0x30)
+                    .and_then(|cptr| {
+                        club_name_by_ptr
+                            .get(&cptr)
+                            .cloned()
+                            .or_else(|| read_u64(pid, cptr + 0xC0).and_then(|sp| read_fm_string(pid, sp, &mut name_memo)))
+                    })
+                    .unwrap_or_default();
+                team_club_memo.insert(team_ptr, cname.clone());
+                cname
+            }
+        } else {
+            String::new()
+        };
+
+        let display_name = if club_name.is_empty() {
+            base_name
+        } else {
+            format!("{base_name} ({club_name})")
+        };
+
+        let id = EntityId(TAG_PLAYER | (idx as u32));
+        let mut fields = BTreeMap::new();
+        let mut fmap = BTreeMap::new();
+        fields.insert(FieldPath::from("uid"), FieldValue::I64(i64::from(slice_u32(&buf, 0x294))));
+        if !club_name.is_empty() {
+            fields.insert(FieldPath::from("club_name"), FieldValue::String(club_name));
+        }
+        let dob_year = slice_u16(&buf, 0x0312);
+        if (1950..=2020).contains(&dob_year) {
+            let age = (2026u16.saturating_sub(dob_year)).min(60) as u8;
+            fields.insert(FieldPath::from("age"), FieldValue::U8(age));
+        }
+
+        for &(key, off, enc) in PLAYER_ATTR_OFFSETS {
+            let la = LiveAddr {
+                address: ptr + off as u64,
+                encoding: enc,
+            };
+            let slice = match enc {
+                FieldEncoding::DirectU8 { .. } | FieldEncoding::EncodedU8 => buf.get(off..off + 1),
+                FieldEncoding::U16 { .. } => buf.get(off..off + 2),
+                FieldEncoding::I32 | FieldEncoding::U32 => buf.get(off..off + 4),
+            };
+            if let Some(s) = slice {
+                if let Some(val) = la.decode(s) {
+                    fields.insert(FieldPath::from(key), val);
+                    fmap.insert(FieldPath::from(key), la);
+                }
+            }
+        }
+
+        let pos = players.len();
+        by_id.insert(id, pos);
+        kind_by_id.insert(id, EntityKind::Player);
+        addrs.insert(id, fmap);
+        players.push(Entity {
+            id,
+            kind: EntityKind::Player,
+            name: display_name,
+            fields,
+        });
+    }
+
+    // Sort players by CA descending so top stars appear first in the UI immediately.
+    players.sort_by(|a, b| {
+        let ca_b = b.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        let ca_a = a.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        ca_b.total_cmp(&ca_a)
+    });
+    for (i, p) in players.iter().enumerate() {
+        by_id.insert(p.id, i);
+    }
+
+    // 3. Load Staff.
+    let staff_ptrs = read_array_ptrs(pid, base, RVA_STAFF_DATA, RVA_STAFF_END)?;
+    for (idx, ptr) in staff_ptrs.iter().copied().enumerate() {
+        if !valid_ptr(ptr) {
+            continue;
+        }
+        let Ok(buf) = read_memory(pid, ptr, STAFF_STRUCT_SIZE) else { continue };
+        let name = read_fm_string(pid, slice_u64(&buf, 0x140), &mut name_memo).or_else(|| {
+            let f = read_sub_name(pid, slice_u64(&buf, 0x150), &mut name_memo).unwrap_or_default();
+            let l = read_sub_name(pid, slice_u64(&buf, 0x158), &mut name_memo).unwrap_or_default();
+            let both = format!("{f} {l}").trim().to_owned();
+            (!both.is_empty()).then_some(both)
+        });
+        let Some(name) = name else { continue };
+
+        let id = EntityId(TAG_STAFF | (idx as u32));
+        let mut fields = BTreeMap::new();
+        let mut fmap = BTreeMap::new();
+        fields.insert(FieldPath::from("role"), FieldValue::String("Staff".into()));
+        fields.insert(FieldPath::from("uid"), FieldValue::I64(i64::from(slice_u32(&buf, 0x10C))));
+        for &(key, off, enc) in STAFF_ATTR_OFFSETS {
+            let la = LiveAddr {
+                address: ptr + off as u64,
+                encoding: enc,
+            };
+            let slice = match enc {
+                FieldEncoding::DirectU8 { .. } | FieldEncoding::EncodedU8 => buf.get(off..off + 1),
+                FieldEncoding::U16 { .. } => buf.get(off..off + 2),
+                FieldEncoding::I32 | FieldEncoding::U32 => buf.get(off..off + 4),
+            };
+            if let Some(s) = slice {
+                if let Some(val) = la.decode(s) {
+                    fields.insert(FieldPath::from(key), val);
+                    fmap.insert(FieldPath::from(key), la);
+                }
+            }
+        }
+        let pos = staff.len();
+        by_id.insert(id, pos);
+        kind_by_id.insert(id, EntityKind::Staff);
+        addrs.insert(id, fmap);
+        staff.push(Entity {
+            id,
+            kind: EntityKind::Staff,
+            name,
+            fields,
+        });
+    }
+    staff.sort_by(|a, b| {
+        let ca_b = b.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        let ca_a = a.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        ca_b.total_cmp(&ca_a)
+    });
+    for (i, s) in staff.iter().enumerate() {
+        by_id.insert(s.id, i);
+    }
+
+    clubs.sort_by(|a, b| {
+        let bal_b = b.field("finances.balance").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        let bal_a = a.field("finances.balance").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        bal_b.total_cmp(&bal_a)
+    });
+    for (i, c) in clubs.iter().enumerate() {
+        by_id.insert(c.id, i);
+    }
+
+    let mut diags = crate::env_check::diagnostics(Some(pid));
+    diags.push(Diagnostic {
+        severity: "info".into(),
+        message: format!(
+            "Attached to live FM26 PID {pid} ({} players, {} clubs, {} staff) — mode: {}.",
+            players.len(),
+            clubs.len(),
+            staff.len(),
+            if read_write { "LIVE R/W" } else { "LIVE R/O" }
+        ),
+        remediation: None,
+    });
+
+    Ok((
+        LiveCache {
+            players,
+            staff,
+            clubs,
+            by_id,
+            kind_by_id,
+            addrs,
+        },
+        diags,
+    ))
+}
+
+impl Fm26LiveBackend {
+    pub fn attach(candidate: ProcessCandidate, read_write: bool) -> anyhow::Result<Self> {
+        let base = candidate
+            .module_base
+            .ok_or_else(|| anyhow::anyhow!("game_plugin.dll is not mapped in PID {}", candidate.pid))?;
+        let (cache, diagnostics) = load_live_cache(candidate.pid, base, read_write)?;
+        anyhow::ensure!(
+            !cache.players.is_empty() && !cache.clubs.is_empty(),
+            "FM26 entity arrays returned empty — is a save loaded in the game?"
+        );
+        Ok(Self {
+            candidate,
+            base,
+            mode: if read_write {
+                BackendMode::LiveReadWrite
+            } else {
+                BackendMode::LiveReadOnly
+            },
+            cache: RwLock::new(cache),
+            diagnostics,
+        })
+    }
+
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+}
+
+impl GameBackend for Fm26LiveBackend {
+    fn mode(&self) -> BackendMode {
+        self.mode
+    }
+
+    fn attachment(&self) -> Option<AttachmentInfo> {
+        let info = self.candidate.plugin_info.as_ref();
+        Some(AttachmentInfo {
+            pid: Some(self.candidate.pid),
+            process_name: self
+                .candidate
+                .executable
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned()),
+            module_path: self
+                .candidate
+                .plugin_path
+                .as_ref()
+                .map(|p| p.display().to_string()),
+            image_size: info.map(|p| p.size_of_image),
+            timestamp: info.map(|p| p.time_date_stamp),
+            product_version: info.and_then(|p| p.product_version.clone()),
+        })
+    }
+
+    fn diagnostics(&self) -> Vec<Diagnostic> {
+        self.diagnostics.clone()
+    }
+
+    fn list_entities(&self, kind: EntityKind) -> Result<Vec<Entity>, BackendError> {
+        let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
+        Ok(match kind {
+            EntityKind::Player => cache.players.clone(),
+            EntityKind::Staff => cache.staff.clone(),
+            EntityKind::Club => cache.clubs.clone(),
+        })
+    }
+
+    fn get_entity(&self, id: EntityId) -> Result<Entity, BackendError> {
+        let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
+        let kind = *cache.kind_by_id.get(&id).ok_or(BackendError::NotFound(id))?;
+        let idx = *cache.by_id.get(&id).ok_or(BackendError::NotFound(id))?;
+        let entity = match kind {
+            EntityKind::Player => cache.players.get(idx),
+            EntityKind::Staff => cache.staff.get(idx),
+            EntityKind::Club => cache.clubs.get(idx),
+        };
+        entity.cloned().ok_or(BackendError::NotFound(id))
+    }
+
+    fn read_fields(
+        &self,
+        id: EntityId,
+        fields: &[FieldPath],
+    ) -> Result<BTreeMap<FieldPath, FieldValue>, BackendError> {
+        let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
+        let fmap = cache.addrs.get(&id).ok_or(BackendError::NotFound(id))?;
+        let mut out = BTreeMap::new();
+        for fp in fields {
+            let la = fmap.get(fp).ok_or_else(|| BackendError::FieldNotFound(fp.clone()))?;
+            let bytes = read_memory(self.candidate.pid, la.address, la.byte_len())
+                .map_err(|e| BackendError::Other(e.to_string()))?;
+            let val = la
+                .decode(&bytes)
+                .ok_or_else(|| BackendError::InvalidValue(fp.clone()))?;
+            out.insert(fp.clone(), val);
+        }
+        Ok(out)
+    }
+
+    fn apply_changes(
+        &self,
+        id: EntityId,
+        expected: &BTreeMap<FieldPath, FieldValue>,
+        changes: &BTreeMap<FieldPath, FieldValue>,
+    ) -> Result<(), BackendError> {
+        self.apply_batch(&[(id, (expected.clone(), changes.clone()))].into())
+    }
+
+    fn apply_batch(
+        &self,
+        batch: &BTreeMap<EntityId, (BTreeMap<FieldPath, FieldValue>, BTreeMap<FieldPath, FieldValue>)>,
+    ) -> Result<(), BackendError> {
+        if self.mode != BackendMode::LiveReadWrite {
+            return Err(BackendError::ReadOnly(self.mode));
+        }
+
+        // Phase 1: Verify every expected displayed value in live memory & stage raw writes.
+        let mut staged: Vec<(EntityId, FieldPath, LiveAddr, Vec<u8>, Vec<u8>, FieldValue)> = Vec::new();
+        {
+            let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
+            for (id, (expected, updated)) in batch {
+                let fmap = cache.addrs.get(id).ok_or(BackendError::NotFound(*id))?;
+                for (fp, new_val) in updated {
+                    let la = fmap.get(fp).ok_or_else(|| BackendError::FieldNotFound(fp.clone()))?;
+                    let live_bytes = read_memory(self.candidate.pid, la.address, la.byte_len())
+                        .map_err(|e| BackendError::Other(e.to_string()))?;
+                    let live_val = la
+                        .decode(&live_bytes)
+                        .ok_or_else(|| BackendError::InvalidValue(fp.clone()))?;
+                    if let Some(exp) = expected.get(fp) {
+                        if &live_val != exp {
+                            return Err(BackendError::VerificationFailed(fp.clone()));
+                        }
+                    }
+                    let new_bytes = la.encode(new_val)?;
+                    if new_bytes != live_bytes {
+                        let decoded_after = la.decode(&new_bytes).unwrap_or_else(|| new_val.clone());
+                        staged.push((*id, fp.clone(), *la, live_bytes, new_bytes, decoded_after));
+                    }
+                }
+            }
+        }
+
+        // Phase 2: Write sequentially with rollback on failure.
+        for (idx, (_, _, la, _, new_bytes, _)) in staged.iter().enumerate() {
+            if let Err(err) = write_memory(self.candidate.pid, la.address, new_bytes) {
+                for (_, _, rb_la, orig, _, _) in staged[..=idx].iter().rev() {
+                    let _ = write_memory(self.candidate.pid, rb_la.address, orig);
+                }
+                return Err(BackendError::Other(format!("live write failed (rolled back): {err}")));
+            }
+        }
+
+        // Phase 3: Update local cache so UI refreshes immediately.
+        let mut cache = self.cache.write().map_err(|e| BackendError::Other(e.to_string()))?;
+        for (id, fp, _, _, _, new_val) in staged {
+            let (Some(&kind), Some(&idx)) = (cache.kind_by_id.get(&id), cache.by_id.get(&id)) else {
+                continue;
+            };
+            let slot = match kind {
+                EntityKind::Player => cache.players.get_mut(idx),
+                EntityKind::Staff => cache.staff.get_mut(idx),
+                EntityKind::Club => cache.clubs.get_mut(idx),
+            };
+            if let Some(entity) = slot {
+                entity.fields.insert(fp, new_val);
+            }
+        }
+        Ok(())
+    }
+}
