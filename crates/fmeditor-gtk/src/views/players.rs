@@ -139,6 +139,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let club_combo = gtk::ComboBoxText::new();
     club_combo.set_hexpand(true);
 
+    let club_search = gtk::SearchEntry::new();
+    club_search.set_placeholder_text(Some("Search club by name…"));
+    club_search.set_width_chars(22);
+
     let add_shown_btn = gtk::Button::with_label("[⚡ ADD SHOWN TO LIST]");
     add_shown_btn.add_css_class("retro-gold");
     add_shown_btn.set_tooltip_text(Some("Add all currently listed players to your last-used Saved Target List"));
@@ -147,6 +151,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     lc_bar.append(&league_combo);
     lc_bar.append(&club_lbl);
     lc_bar.append(&club_combo);
+    lc_bar.append(&club_search);
     lc_bar.append(&add_shown_btn);
     page.append(&lc_bar);
 
@@ -208,11 +213,13 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let quick_filter = quick_filter.clone();
         let league_combo = league_combo.clone();
         let club_combo = club_combo.clone();
+        let club_search = club_search.clone();
         let count_lbl = count_lbl.clone();
         let state = state.clone();
         Rc::new(move || {
             let saved_vscroll = list_scroll.vadjustment().value();
             let query = search.text().trim().to_owned();
+            let club_query = fmeditor_core::search::fold_ascii(club_search.text().trim());
             let mode = quick_filter.active_id().unwrap_or_else(|| "all".into());
             let sel_league = league_combo.active_id().unwrap_or_else(|| "__all__".into());
             let sel_club = club_combo.active_id().unwrap_or_else(|| "__all__".into());
@@ -245,16 +252,22 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             for pid in ordered_ids {
                 let Some(&idx) = map_ref.get(&pid) else { continue };
                 let player = &players_ref[idx];
-                if sel_league != "__all__" || sel_club != "__all__" {
+                if sel_league != "__all__" || sel_club != "__all__" || !club_query.is_empty() {
                     let cname = match player.field("club_name") {
                         Some(FieldValue::String(s)) => s.as_str(),
                         _ => "",
                     };
-                    if sel_club != "__all__" && cname != sel_club.as_str() {
-                        continue;
-                    }
-                    if sel_league != "__all__" && classify_club_league(cname) != sel_league.as_str() {
-                        continue;
+                    if !club_query.is_empty() {
+                        if !fmeditor_core::search::fold_ascii(cname).contains(&club_query) {
+                            continue;
+                        }
+                    } else {
+                        if sel_club != "__all__" && cname != sel_club.as_str() {
+                            continue;
+                        }
+                        if sel_league != "__all__" && classify_club_league(cname) != sel_league.as_str() {
+                            continue;
+                        }
                     }
                 }
                 let ok = match mode.as_str() {
@@ -427,6 +440,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             rl_club();
         }
     });
+    let rl_club_search = Rc::clone(&render_list);
+    let debounced_club_search = debounce(std::time::Duration::from_millis(60), move || rl_club_search());
+    club_search.connect_search_changed(move |_| debounced_club_search());
     let st_add_all = state.clone();
     let fids_add_all = Rc::clone(&filtered_ids);
     add_shown_btn.connect_clicked(move |_| {

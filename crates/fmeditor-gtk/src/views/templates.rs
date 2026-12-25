@@ -89,7 +89,17 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     members_wrap.set_selection_mode(gtk::SelectionMode::None);
     members_wrap.set_row_spacing(4);
     members_wrap.set_column_spacing(6);
-    list_panel.append(&members_wrap);
+    let members_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .propagate_natural_height(true)
+        .max_content_height(220)
+        .child(&members_wrap)
+        .build();
+    let members_expander = gtk::Expander::new(Some("List Members"));
+    members_expander.set_expanded(false);
+    members_expander.set_child(Some(&members_scroll));
+    list_panel.append(&members_expander);
     page.append(&list_panel);
 
     // =========================================================================
@@ -225,6 +235,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let render_members_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     render_members = {
         let members_wrap = members_wrap.clone();
+        let members_expander = members_expander.clone();
         let store = Rc::clone(&store);
         let state = state.clone();
         let active_list_name = Rc::clone(&active_list_name);
@@ -237,6 +248,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 members_wrap.remove(&c);
             }
             let Some(active) = active_list_name.borrow().clone() else {
+                members_expander.set_expanded(false);
+                members_expander.set_label(Some("No saved list active — using comma filter box below"));
                 let lbl = gtk::Label::new(Some("No saved list active — using comma filter box below."));
                 lbl.add_css_class("retro-dim");
                 members_wrap.insert(&lbl, -1);
@@ -248,10 +261,19 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 .map(|l| l.entries.clone())
                 .unwrap_or_default();
             if entries.is_empty() {
+                members_expander.set_expanded(false);
+                members_expander.set_label(Some(&format!("List '{active}': 0 items — click [+ ADD ITEMS]")));
                 let lbl = gtk::Label::new(Some("This list is empty — click [+ ADD ITEMS] to add clubs/players/staff."));
                 lbl.add_css_class("retro-dim");
                 members_wrap.insert(&lbl, -1);
                 return;
+            }
+            members_expander.set_label(Some(&format!(
+                "List '{active}' Members ({} items) — click to expand / remove",
+                entries.len()
+            )));
+            if entries.len() > 12 {
+                members_expander.set_expanded(false);
             }
             for entry in entries {
                 let pill = gtk::Box::new(gtk::Orientation::Horizontal, 4);
