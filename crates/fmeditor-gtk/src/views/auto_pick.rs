@@ -4,7 +4,7 @@ use crate::{
 };
 use adw::prelude::*;
 use fmeditor_core::{
-    leagues::{pick_balanced_players_for_league, player_best_slot, PositionSlot, KNOWN_LEAGUES},
+    leagues::{available_leagues, pick_balanced_players_for_league, player_best_slot, PositionSlot},
     model::{Entity, EntityId, EntityKind, FieldValue},
     target_list::{TargetEntry, TargetList},
 };
@@ -52,12 +52,32 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let league_lbl = gtk::Label::new(Some("LEAGUE"));
     league_lbl.add_css_class("retro-section");
     let league_combo = gtk::ComboBoxText::new();
-    for league in KNOWN_LEAGUES {
-        if *league != "Other Clubs" {
-            league_combo.append(Some(league), league);
-        }
-    }
-    league_combo.set_active_id(Some("La Liga"));
+    let syncing_leagues = Rc::new(std::cell::Cell::new(false));
+    let rebuild_leagues: Rc<dyn Fn()> = {
+        let state = state.clone();
+        let league_combo = league_combo.clone();
+        let syncing = Rc::clone(&syncing_leagues);
+        Rc::new(move || {
+            syncing.set(true);
+            let prev = league_combo.active_id();
+            let players = state.backend().list_entities(EntityKind::Player).unwrap_or_default();
+            let leagues: Vec<String> = available_leagues(&players)
+                .into_iter()
+                .filter(|l| l != "Other Clubs")
+                .collect();
+            league_combo.remove_all();
+            for l in &leagues {
+                league_combo.append(Some(l), l);
+            }
+            if let Some(prev_id) = prev.filter(|id| leagues.iter().any(|l| l == id.as_str())) {
+                league_combo.set_active_id(Some(&prev_id));
+            } else if let Some(first) = leagues.first() {
+                league_combo.set_active_id(Some(first));
+            }
+            syncing.set(false);
+        })
+    };
+    rebuild_leagues();
 
     let per_club_lbl = gtk::Label::new(Some("PER CLUB"));
     per_club_lbl.add_css_class("retro-section");
@@ -387,9 +407,12 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     let rp_league = Rc::clone(&render_preview);
     let ec_league = Rc::clone(&excluded_clubs);
+    let sync_lg_cb = Rc::clone(&syncing_leagues);
     league_combo.connect_changed(move |_| {
-        ec_league.borrow_mut().clear();
-        rp_league(false);
+        if !sync_lg_cb.get() {
+            ec_league.borrow_mut().clear();
+            rp_league(false);
+        }
     });
 
     let rp_spin = Rc::clone(&render_preview);
@@ -399,7 +422,11 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     max_ca_spin.connect_value_changed(move |_| rp_ca(false));
 
     let rp_swap = Rc::clone(&render_preview);
+    let rl_swap = Rc::clone(&rebuild_leagues);
+    let ec_swap = Rc::clone(&excluded_clubs);
     state.on_refresh_kinds(vec![crate::ChangeKind::BackendSwapped], move || {
+        ec_swap.borrow_mut().clear();
+        rl_swap();
         rp_swap(false);
     });
 

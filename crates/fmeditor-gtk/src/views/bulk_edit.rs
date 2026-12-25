@@ -57,6 +57,15 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     let pfilter_bar = PlayerFilterBar::new(true);
     panel.append(&pfilter_bar.widget);
+    let pf_init = pfilter_bar.clone();
+    let st_lg = state.clone();
+    let refresh_pf_leagues = move || {
+        if let Ok(players) = st_lg.backend().list_entities(EntityKind::Player) {
+            pf_init.set_leagues(&fmeditor_core::leagues::available_leagues(&players));
+        }
+    };
+    refresh_pf_leagues();
+    state.on_refresh_kinds(vec![crate::ChangeKind::BackendSwapped], refresh_pf_leagues);
 
     panel.append(&section_label("2. Field & Operation"));
     let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 8);

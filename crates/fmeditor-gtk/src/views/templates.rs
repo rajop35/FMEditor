@@ -726,6 +726,7 @@ fn show_add_items_picker(
         }
     }
     let entities: Rc<Vec<Entity>> = Rc::new(all_entities);
+    pfilter_bar.set_leagues(&fmeditor_core::leagues::available_leagues(&entities));
     let picker_index: Rc<SearchIndex> = Rc::new(SearchIndex::build(&entities));
     let picker_map: Rc<HashMap<EntityId, usize>> = Rc::new(
         entities.iter().enumerate().map(|(i, e)| (e.id, i)).collect(),

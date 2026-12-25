@@ -1,7 +1,7 @@
 use crate::widgets::debounce;
 use adw::prelude::*;
 use fmeditor_core::{
-    leagues::{classify_club_league, player_best_slot, PositionSlot, KNOWN_LEAGUES},
+    leagues::{entity_league, player_best_slot, PositionSlot, KNOWN_LEAGUES},
     model::{Entity, EntityKind, FieldValue},
     search::fold_ascii,
 };
@@ -26,8 +26,22 @@ pub struct PlayerFilterBar {
 
 impl PlayerFilterBar {
     pub fn new(include_league_club: bool) -> Self {
-        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.set_hexpand(true);
+        let flow = gtk::FlowBox::new();
+        flow.set_selection_mode(gtk::SelectionMode::None);
+        flow.set_row_spacing(4);
+        flow.set_column_spacing(6);
+        flow.set_hexpand(true);
+        widget.append(&flow);
+
+        let group = |items: Vec<gtk::Widget>| {
+            let b = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            for item in items {
+                b.append(&item);
+            }
+            b
+        };
 
         let (league_combo, club_entry) = if include_league_club {
             let lg = gtk::ComboBoxText::new();
@@ -36,12 +50,12 @@ impl PlayerFilterBar {
                 lg.append(Some(league), league);
             }
             lg.set_active_id(Some("__all__"));
-            widget.append(&lg);
+            flow.insert(&lg, -1);
 
             let cl = gtk::SearchEntry::new();
             cl.set_placeholder_text(Some("Club name…"));
             cl.set_width_chars(14);
-            widget.append(&cl);
+            flow.insert(&cl, -1);
             (Some(lg), Some(cl))
         } else {
             (None, None)
@@ -86,21 +100,35 @@ impl PlayerFilterBar {
         let reset_btn = gtk::Button::with_label("[RESET]");
         reset_btn.set_tooltip_text(Some("Reset all player filters"));
 
-        widget.append(&mk_lbl("POS"));
-        widget.append(&pos_combo);
-        widget.append(&mk_lbl("AGE"));
-        widget.append(&age_min);
-        widget.append(&mk_lbl("–"));
-        widget.append(&age_max);
-        widget.append(&mk_lbl("CA"));
-        widget.append(&ca_min);
-        widget.append(&mk_lbl("–"));
-        widget.append(&ca_max);
-        widget.append(&mk_lbl("PA"));
-        widget.append(&pa_min);
-        widget.append(&mk_lbl("–"));
-        widget.append(&pa_max);
-        widget.append(&reset_btn);
+        flow.insert(&group(vec![mk_lbl("POS").upcast(), pos_combo.clone().upcast()]), -1);
+        flow.insert(
+            &group(vec![
+                mk_lbl("AGE").upcast(),
+                age_min.clone().upcast(),
+                mk_lbl("–").upcast(),
+                age_max.clone().upcast(),
+            ]),
+            -1,
+        );
+        flow.insert(
+            &group(vec![
+                mk_lbl("CA").upcast(),
+                ca_min.clone().upcast(),
+                mk_lbl("–").upcast(),
+                ca_max.clone().upcast(),
+            ]),
+            -1,
+        );
+        flow.insert(
+            &group(vec![
+                mk_lbl("PA").upcast(),
+                pa_min.clone().upcast(),
+                mk_lbl("–").upcast(),
+                pa_max.clone().upcast(),
+            ]),
+            -1,
+        );
+        flow.insert(&reset_btn, -1);
 
         let bar = Self {
             widget,
@@ -168,14 +196,8 @@ impl PlayerFilterBar {
 
         if let Some(lg) = &self.league_combo {
             let sel = lg.active_id().unwrap_or_else(|| "__all__".into());
-            if sel != "__all__" {
-                let cname = match player.field("club_name") {
-                    Some(FieldValue::String(s)) => s.as_str(),
-                    _ => "",
-                };
-                if classify_club_league(cname) != sel.as_str() {
-                    return false;
-                }
+            if sel != "__all__" && entity_league(player) != sel.as_str() {
+                return false;
             }
         }
 
@@ -238,6 +260,21 @@ impl PlayerFilterBar {
         }
 
         true
+    }
+
+    pub fn set_leagues(&self, leagues: &[String]) {
+        let Some(lg) = &self.league_combo else { return };
+        let prev = lg.active_id();
+        lg.remove_all();
+        lg.append(Some("__all__"), "ALL LEAGUES");
+        for l in leagues {
+            lg.append(Some(l), l);
+        }
+        if let Some(prev_id) = prev.filter(|id| id == "__all__" || leagues.iter().any(|l| l == id.as_str())) {
+            lg.set_active_id(Some(&prev_id));
+        } else {
+            lg.set_active_id(Some("__all__"));
+        }
     }
 
     pub fn connect_changed(&self, on_change: impl Fn() + 'static) {

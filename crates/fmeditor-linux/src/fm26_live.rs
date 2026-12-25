@@ -353,7 +353,30 @@ fn read_array_ptrs(pid: u32, base: u64, rva_data: u64, rva_end: u64) -> anyhow::
 
 fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(LiveCache, Vec<Diagnostic>)> {
     let mut name_memo: HashMap<u64, String> = HashMap::with_capacity(16_384);
+    let mut comp_name_memo: HashMap<u64, String> = HashMap::with_capacity(2_048);
     let mut club_name_by_ptr: HashMap<u64, String> = HashMap::with_capacity(8_192);
+    let mut club_league_by_ptr: HashMap<u64, String> = HashMap::with_capacity(8_192);
+
+    let read_team_division = |team_ptr: u64,
+                              comp_memo: &mut HashMap<u64, String>,
+                              n_memo: &mut HashMap<u64, String>|
+     -> Option<String> {
+        if !valid_ptr(team_ptr) {
+            return None;
+        }
+        let comp_ptr = read_u64(pid, team_ptr + 0x50)?;
+        if !valid_ptr(comp_ptr) {
+            return None;
+        }
+        if let Some(cached) = comp_memo.get(&comp_ptr) {
+            return (!cached.is_empty()).then(|| cached.clone());
+        }
+        let name = read_u64(pid, comp_ptr + 0x40)
+            .and_then(|sp| read_fm_string(pid, sp, n_memo))
+            .unwrap_or_default();
+        comp_memo.insert(comp_ptr, name.clone());
+        (!name.is_empty()).then_some(name)
+    };
 
     let mut players = Vec::new();
     let mut staff = Vec::new();
@@ -381,7 +404,20 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         let id = EntityId(TAG_CLUB | (idx as u32));
         let mut fields = BTreeMap::new();
         let mut fmap = BTreeMap::new();
-        fields.insert(FieldPath::from("uid"), FieldValue::I64(i64::from(uid)));
+        fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(uid)));
+
+        // Read the club's current live division directly from its senior team:
+        // club+0x18 -> team_vec[0] (senior_team) -> +0x50 (current competition) -> +0x40 (FmString name).
+        // Updates automatically when clubs are promoted/relegated in future seasons (26/27, 27/28, ...).
+        let team_vec = slice_u64(&buf, 0x18);
+        if valid_ptr(team_vec) {
+            if let Some(senior_team) = read_u64(pid, team_vec) {
+                if let Some(league) = read_team_division(senior_team, &mut comp_name_memo, &mut name_memo) {
+                    club_league_by_ptr.insert(ptr, league.clone());
+                    fields.insert(FieldPath::from_static("league"), FieldValue::String(league));
+                }
+            }
+        }
 
         let info_ptr = slice_u64(&buf, 0x100);
         if valid_ptr(info_ptr) {
@@ -454,7 +490,7 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
 
     // 2. Load Players.
     let player_ptrs = read_array_ptrs(pid, base, RVA_PLAYERS_DATA, RVA_PLAYERS_END)?;
-    let mut team_club_memo: HashMap<u64, String> = HashMap::with_capacity(8_192);
+    let mut team_club_memo: HashMap<u64, (String, String)> = HashMap::with_capacity(8_192);
     for (idx, ptr) in player_ptrs.iter().copied().enumerate() {
         if !valid_ptr(ptr) {
             continue;
@@ -485,11 +521,12 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         let Some(base_name) = raw_name else { continue };
 
         let team_ptr = slice_u64(&buf, 0x130);
-        let club_name = if valid_ptr(team_ptr) {
+        let (club_name, league_name) = if valid_ptr(team_ptr) {
             if let Some(cached) = team_club_memo.get(&team_ptr) {
                 cached.clone()
             } else {
-                let cname = read_u64(pid, team_ptr + 0x30)
+                let cptr_opt = read_u64(pid, team_ptr + 0x30);
+                let cname = cptr_opt
                     .and_then(|cptr| {
                         club_name_by_ptr
                             .get(&cptr)
@@ -497,11 +534,16 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
                             .or_else(|| read_u64(pid, cptr + 0xC0).and_then(|sp| read_fm_string(pid, sp, &mut name_memo)))
                     })
                     .unwrap_or_default();
-                team_club_memo.insert(team_ptr, cname.clone());
-                cname
+                // Prefer the player's own team division (so B/U19 squads don't pollute the senior top flight),
+                // falling back to the parent club's senior-team division if the player's team has no division ptr.
+                let lname = read_team_division(team_ptr, &mut comp_name_memo, &mut name_memo)
+                    .or_else(|| cptr_opt.and_then(|cptr| club_league_by_ptr.get(&cptr).cloned()))
+                    .unwrap_or_default();
+                team_club_memo.insert(team_ptr, (cname.clone(), lname.clone()));
+                (cname, lname)
             }
         } else {
-            String::new()
+            (String::new(), String::new())
         };
 
         let display_name = if club_name.is_empty() {
@@ -516,6 +558,9 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(slice_u32(&buf, 0x294))));
         if !club_name.is_empty() {
             fields.insert(FieldPath::from_static("club_name"), FieldValue::String(club_name));
+        }
+        if !league_name.is_empty() {
+            fields.insert(FieldPath::from_static("league"), FieldValue::String(league_name));
         }
         let dob_year = slice_u16(&buf, 0x0312);
         if (1950..=2020).contains(&dob_year) {

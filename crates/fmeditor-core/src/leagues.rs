@@ -19,46 +19,230 @@ pub const KNOWN_LEAGUES: &[&str] = &[
     "Other Clubs",
 ];
 
+/// **EXACT** normalized 2025–26 La Liga first-division clubs (20 teams) + official/short/FM26 aliases.
+/// NO substring matching is ever used, so lower-division namesakes like "Atlético Astorga" or
+/// "Barcelona SC" can NEVER leak into La Liga.
 const LA_LIGA: &[&str] = &[
-    "barcelona", "real madrid", "atletico", "sevilla", "athletic club", "athletic bilbao",
-    "real sociedad", "villarreal", "real betis", "valencia", "girona", "osasuna",
-    "celta", "mallorca", "getafe", "rayo vallecano", "alaves", "las palmas",
-    "leganes", "espanyol", "valladolid", "almeria", "granada", "cadiz",
+    // 1. Alavés
+    "alaves", "deportivo alaves", "d. alaves",
+    // 2. Athletic Club
+    "athletic club", "athletic bilbao", "athletic", "a. bilbao", "a. club",
+    // 3. Atlético Madrid
+    "atletico madrid", "atletico de madrid", "club atletico de madrid", "a. madrid", "atl. madrid",
+    // 4. Barcelona
+    "barcelona", "fc barcelona", "f.c. barcelona",
+    // 5. Celta Vigo
+    "celta", "celta vigo", "celta de vigo", "rc celta", "rc celta de vigo",
+    // 6. Elche
+    "elche", "elche cf",
+    // 7. Espanyol
+    "espanyol", "rcd espanyol", "rcd espanyol de barcelona", "espanyol barcelona",
+    // 8. Getafe
+    "getafe", "getafe cf",
+    // 9. Girona
+    "girona", "girona fc",
+    // 10. Levante
+    "levante", "levante ud",
+    // 11. Mallorca
+    "mallorca", "rcd mallorca",
+    // 12. Osasuna (FM26 unlicensed default: Atlético Pamplona)
+    "osasuna", "ca osasuna", "atletico pamplona",
+    // 13. Rayo Vallecano
+    "rayo vallecano", "rayo",
+    // 14. Real Betis (FM26 unlicensed default: Real Hispalis)
+    "real betis", "real betis balompie", "betis", "r. betis", "real hispalis",
+    // 15. Real Madrid
+    "real madrid", "real madrid cf", "r. madrid",
+    // 16. Real Oviedo
+    "real oviedo", "oviedo", "r. oviedo",
+    // 17. Real Sociedad (FM26 unlicensed default: Real San Sebastián)
+    "real sociedad", "r. sociedad", "real san sebastian",
+    // 18. Sevilla
+    "sevilla", "sevilla fc",
+    // 19. Valencia
+    "valencia", "valencia cf",
+    // 20. Villarreal
+    "villarreal", "villarreal cf",
+    // Demo mode clubs
     "demo club 01", "demo club 02", "demo club 03",
 ];
 
+/// **EXACT** normalized 2025–26 Premier League first-division clubs (20 teams).
 const PREMIER_LEAGUE: &[&str] = &[
-    "arsenal", "aston villa", "bournemouth", "brentford", "brighton", "chelsea",
-    "crystal palace", "everton", "fulham", "ipswich", "leicester", "liverpool",
-    "manchester city", "manchester united", "man city", "man utd", "newcastle",
-    "nottingham forest", "southampton", "tottenham", "west ham", "wolverhampton", "wolves",
+    // 1. Arsenal
+    "arsenal", "arsenal fc",
+    // 2. Aston Villa
+    "aston villa", "aston villa fc",
+    // 3. Bournemouth
+    "bournemouth", "afc bournemouth",
+    // 4. Brentford
+    "brentford", "brentford fc",
+    // 5. Brighton & Hove Albion
+    "brighton", "brighton & hove albion", "brighton and hove albion", "brighton & hove",
+    // 6. Burnley
+    "burnley", "burnley fc",
+    // 7. Chelsea
+    "chelsea", "chelsea fc",
+    // 8. Crystal Palace
+    "crystal palace", "c. palace",
+    // 9. Everton
+    "everton", "everton fc",
+    // 10. Fulham
+    "fulham", "fulham fc",
+    // 11. Leeds United
+    "leeds", "leeds united", "leeds utd",
+    // 12. Liverpool
+    "liverpool", "liverpool fc",
+    // 13. Manchester City
+    "man city", "man. city", "manchester city", "m. city",
+    // 14. Manchester United
+    "man utd", "man. utd", "man united", "man. united", "manchester united", "manchester utd",
+    // 15. Newcastle United
+    "newcastle", "newcastle united", "newcastle utd",
+    // 16. Nottingham Forest
+    "nottingham forest", "nottm forest", "nott'm forest", "nottingham",
+    // 17. Sunderland
+    "sunderland", "sunderland afc",
+    // 18. Tottenham Hotspur
+    "tottenham", "tottenham hotspur", "spurs",
+    // 19. West Ham United
+    "west ham", "west ham united", "west ham utd",
+    // 20. Wolverhampton Wanderers
+    "wolves", "wolverhampton", "wolverhampton wanderers",
+    // Demo mode clubs
     "demo club 04", "demo club 05", "demo club 06",
 ];
 
-const BUNDESLIGA: &[&str] = &[
-    "bayern munchen", "bayern munich", "borussia dortmund", "rb leipzig", "bayer leverkusen",
-    "eintracht frankfurt", "stuttgart", "freiburg", "wolfsburg", "monchengladbach",
-    "werder bremen", "hoffenheim", "mainz", "augsburg", "union berlin", "bochum",
-    "st. pauli", "heidenheim", "holstein kiel",
+/// **EXACT** normalized 2025–26 Serie A first-division clubs (20 teams) + known unlicensed aliases.
+const SERIE_A: &[&str] = &[
+    // 1. Atalanta
+    "atalanta", "atalanta bc", "bergamo calcio",
+    // 2. Bologna
+    "bologna", "bologna fc", "bologna fc 1909",
+    // 3. Cagliari
+    "cagliari", "cagliari calcio",
+    // 4. Como
+    "como", "como 1907",
+    // 5. Cremonese
+    "cremonese", "us cremonese",
+    // 6. Fiorentina
+    "fiorentina", "acf fiorentina",
+    // 7. Genoa
+    "genoa", "genoa cfc",
+    // 8. Hellas Verona
+    "hellas verona", "verona",
+    // 9. Inter
+    "inter", "inter milan", "internazionale", "fc internazionale", "fc internazionale milano", "blu-neri",
+    // 10. Juventus
+    "juventus", "juventus fc", "juve", "zebre", "piemonte calcio",
+    // 11. Lazio
+    "lazio", "ss lazio", "latium",
+    // 12. Lecce
+    "lecce", "us lecce",
+    // 13. AC Milan
+    "ac milan", "milan", "casciavit", "milan lombardia",
+    // 14. Napoli
+    "napoli", "ssc napoli", "parthenope",
+    // 15. Parma
+    "parma", "parma calcio", "parma calcio 1913",
+    // 16. Pisa
+    "pisa", "pisa sc", "ac pisa", "pisa sporting club",
+    // 17. Roma
+    "roma", "as roma",
+    // 18. Sassuolo
+    "sassuolo", "us sassuolo", "us sassuolo calcio",
+    // 19. Torino
+    "torino", "torino fc",
+    // 20. Udinese
+    "udinese", "udinese calcio",
+    // Demo mode clubs
     "demo club 07", "demo club 08", "demo club 09",
 ];
 
-const SERIE_A: &[&str] = &[
-    "internazionale", "inter milan", "ac milan", "milan", "juventus", "napoli",
-    "as roma", "roma", "lazio", "atalanta", "fiorentina", "bologna", "torino",
-    "udinese", "genoa", "monza", "cagliari", "hellas verona", "verona", "lecce",
-    "empoli", "parma", "como", "venezia",
+/// **EXACT** normalized 2025–26 Bundesliga first-division clubs (18 teams).
+const BUNDESLIGA: &[&str] = &[
+    // 1. FC Augsburg
+    "augsburg", "fc augsburg",
+    // 2. FC Bayern München
+    "bayern", "bayern munich", "bayern munchen", "fc bayern", "fc bayern munich", "fc bayern munchen",
+    // 3. Borussia Dortmund
+    "dortmund", "b. dortmund", "borussia dortmund", "bvb",
+    // 4. Eintracht Frankfurt
+    "frankfurt", "eintracht frankfurt", "e. frankfurt", "sge",
+    // 5. SC Freiburg
+    "freiburg", "sc freiburg",
+    // 6. Hamburger SV
+    "hamburger sv", "hsv", "hamburg",
+    // 7. 1. FC Heidenheim
+    "heidenheim", "fc heidenheim", "1. fc heidenheim", "1. fc heidenheim 1846",
+    // 8. TSG Hoffenheim
+    "hoffenheim", "tsg hoffenheim", "tsg 1899 hoffenheim",
+    // 9. 1. FC Köln
+    "koln", "fc koln", "1. fc koln", "cologne", "1. fc cologne",
+    // 10. RB Leipzig
+    "rb leipzig", "leipzig",
+    // 11. Bayer Leverkusen
+    "leverkusen", "bayer leverkusen", "bayer 04 leverkusen", "b. leverkusen",
+    // 12. 1. FSV Mainz 05
+    "mainz", "mainz 05", "fsv mainz 05", "1. fsv mainz 05",
+    // 13. Borussia Mönchengladbach
+    "monchengladbach", "gladbach", "borussia monchengladbach", "b. monchengladbach", "borussia m'gladbach",
+    // 14. FC St. Pauli
+    "st. pauli", "fc st. pauli", "st pauli", "fc st pauli",
+    // 15. VfB Stuttgart
+    "stuttgart", "vfb stuttgart",
+    // 16. 1. FC Union Berlin
+    "union berlin", "fc union berlin", "1. fc union berlin",
+    // 17. SV Werder Bremen
+    "werder bremen", "sv werder bremen", "werder", "bremen",
+    // 18. VfL Wolfsburg
+    "wolfsburg", "vfl wolfsburg",
+];
+
+/// **EXACT** normalized 2025–26 Ligue 1 first-division clubs (18 teams).
+const LIGUE_1: &[&str] = &[
+    // 1. Angers
+    "angers", "angers sco",
+    // 2. Auxerre
+    "auxerre", "aj auxerre",
+    // 3. Brest
+    "brest", "stade brestois", "stade brestois 29",
+    // 4. Le Havre
+    "le havre", "le havre ac",
+    // 5. Lens
+    "lens", "rc lens",
+    // 6. Lille
+    "lille", "losc", "losc lille", "lille osc",
+    // 7. Lorient
+    "lorient", "fc lorient",
+    // 8. Lyon
+    "lyon", "olympique lyonnais",
+    // 9. Marseille
+    "marseille", "olympique de marseille", "olympique marseille",
+    // 10. Metz
+    "metz", "fc metz",
+    // 11. Monaco
+    "monaco", "as monaco",
+    // 12. Nantes
+    "nantes", "fc nantes",
+    // 13. Nice
+    "nice", "ogc nice",
+    // 14. Paris FC
+    "paris fc",
+    // 15. Paris Saint-Germain
+    "paris saint-germain", "paris st-germain", "paris sg", "psg",
+    // 16. Rennes
+    "rennes", "stade rennais", "stade rennais fc",
+    // 17. Strasbourg
+    "strasbourg", "rc strasbourg", "rc strasbourg alsace",
+    // 18. Toulouse
+    "toulouse", "toulouse fc",
+    // Demo mode clubs
     "demo club 10", "demo club 11", "demo club 12",
 ];
 
-const LIGUE_1: &[&str] = &[
-    "paris saint-germain", "psg", "monaco", "marseille", "lyon", "lyonnais",
-    "lille", "nice", "lens", "rennes", "reims", "strasbourg", "toulouse",
-    "montpellier", "nantes", "brest", "auxerre", "angers", "saint-etienne", "le havre",
-];
-
-fn matches_any(folded: &str, patterns: &[&str]) -> bool {
-    patterns.iter().any(|p| folded == *p || folded.starts_with(p) || (p.len() >= 6 && folded.contains(p)))
+fn matches_exact(folded: &str, exact_names: &[&str]) -> bool {
+    exact_names.iter().any(|p| folded == *p)
 }
 
 /// Returns `false` for reserve, youth, B/C/II, women's, and feeder teams so league dropdowns
@@ -87,18 +271,15 @@ pub fn classify_club_league(club_name: &str) -> &'static str {
     if folded.is_empty() || !is_first_division_club(club_name) {
         return "Other Clubs";
     }
-    if folded == "barcelona" || folded == "real madrid" || folded == "atletico de madrid" {
-        return "La Liga";
-    }
-    if matches_any(&folded, LA_LIGA) {
+    if matches_exact(&folded, LA_LIGA) {
         "La Liga"
-    } else if matches_any(&folded, PREMIER_LEAGUE) {
+    } else if matches_exact(&folded, PREMIER_LEAGUE) {
         "Premier League"
-    } else if matches_any(&folded, BUNDESLIGA) {
+    } else if matches_exact(&folded, BUNDESLIGA) {
         "Bundesliga"
-    } else if matches_any(&folded, SERIE_A) {
+    } else if matches_exact(&folded, SERIE_A) {
         "Serie A"
-    } else if matches_any(&folded, LIGUE_1) {
+    } else if matches_exact(&folded, LIGUE_1) {
         "Ligue 1"
     } else {
         "Other Clubs"
@@ -192,11 +373,71 @@ pub struct LeagueAutoPickResult {
     pub selected_ids: Vec<EntityId>,
 }
 
-/// Picks up to `per_club` position-balanced players from every first-division club in `league`.
+/// Returns the entity's **live** competition/league straight from FM26 save memory when available
+/// (automatically tracking promotions & relegations in every future season).
+/// Falls back to `classify_club_league(club_name)` only in Demo mode (where `league` is absent).
+pub fn entity_league(entity: &Entity) -> &str {
+    if let Some(FieldValue::String(live)) = entity.field("league") {
+        let trimmed = live.trim();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    let cname = match entity.field("club_name") {
+        Some(FieldValue::String(s)) => s.as_str(),
+        _ => "",
+    };
+    if cname.is_empty() {
+        return "Other Clubs";
+    }
+    classify_club_league(cname)
+}
+
+/// Returns `true` when loaded entities carry live `league` names from `game_plugin.dll`.
+pub fn has_live_leagues(players: &[Entity]) -> bool {
+    players.iter().any(|p| matches!(p.field("league"), Some(FieldValue::String(s)) if !s.trim().is_empty()))
+}
+
+/// Builds the league dropdown list dynamically from the active save's live divisions when attached
+/// to FM26 (pinning major top-flight leagues first), or returns `KNOWN_LEAGUES` in Demo mode.
+pub fn available_leagues(players: &[Entity]) -> Vec<String> {
+    if !has_live_leagues(players) {
+        return KNOWN_LEAGUES.iter().map(|s| (*s).to_owned()).collect();
+    }
+    let mut set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for p in players {
+        if let Some(FieldValue::String(l)) = p.field("league") {
+            let trimmed = l.trim();
+            if !trimmed.is_empty() {
+                set.insert(trimmed.to_owned());
+            }
+        }
+    }
+    const PINNED: &[&str] = &[
+        "Spanish First Division",
+        "Premier League",
+        "Italian Serie A",
+        "Bundesliga",
+        "Ligue 1 McDonald's",
+        "La Liga",
+        "Serie A",
+        "Ligue 1",
+    ];
+    let mut out = Vec::with_capacity(set.len());
+    for pin in PINNED {
+        if set.remove(*pin) {
+            out.push((*pin).to_owned());
+        }
+    }
+    out.extend(set);
+    out
+}
+
+/// Picks up to `per_club` position-balanced players from every club currently in `league`.
 /// Hard invariant: **at most 1 GK per club**, even when `per_club` exceeds the 8 position slots
 /// or a club lacks outfield players in some slot.
-/// When `max_ca` is `Some(cap)`, club popularity is still ranked on the full squad, while only
-/// players with `CA <= cap` are eligible to be drafted.
+/// In Live FM26 mode, membership comes **strictly** from the save's live `league` field
+/// (`team+0x50 -> comp+0x40`), so promotions/relegations across seasons are always exact.
 pub fn pick_balanced_players_for_league(
     players: &[Entity],
     league: &str,
@@ -214,16 +455,21 @@ pub fn pick_balanced_players_for_league(
         };
     }
 
-    // Group player indices by club_name for matching first-division clubs.
+    let live_mode = has_live_leagues(players);
+
+    // Group player indices by club_name for matching clubs.
     let mut by_club: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, player) in players.iter().enumerate() {
         let Some(FieldValue::String(cname)) = player.field("club_name") else {
             continue;
         };
-        if cname.trim().is_empty() || !is_first_division_club(cname) {
+        if cname.trim().is_empty() {
             continue;
         }
-        if classify_club_league(cname) != league {
+        if !live_mode && !is_first_division_club(cname) {
+            continue;
+        }
+        if entity_league(player) != league {
             continue;
         }
         by_club.entry(cname.clone()).or_default().push(idx);
@@ -253,7 +499,9 @@ pub fn pick_balanced_players_for_league(
 
     ranked_clubs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-    if cap_top_division {
+    // Only apply the heuristic cap in Demo mode; in Live FM26 mode the save's division pointer
+    // ALREADY contains the exact live club roster (20 / 18 / etc.) for the current season.
+    if cap_top_division && !live_mode {
         if let Some(cap) = league_first_division_cap(league) {
             ranked_clubs.truncate(cap);
         }
@@ -481,8 +729,9 @@ mod tests {
             "Barcelona", "Real Madrid", "Atlético de Madrid", "Sevilla", "Athletic Club",
             "Real Sociedad", "Villarreal", "Real Betis", "Valencia", "Girona",
             "Osasuna", "Celta", "Mallorca", "Getafe", "Rayo Vallecano",
-            "Alaves", "Las Palmas", "Leganes", "Espanyol", "Valladolid",
-            "Almeria", "Granada", "Cadiz",
+            "Alavés", "Elche", "Levante", "Espanyol", "Real Oviedo",
+            // Non-La Liga clubs must NOT be included:
+            "Atlético Astorga", "Almería", "Granada", "Cádiz", "Valladolid", "Barcelona SC",
         ];
         let mut roster = Vec::new();
         for (ci, club) in clubs.iter().enumerate() {
@@ -497,6 +746,50 @@ mod tests {
         let res = pick_balanced_players_for_league(&roster, "La Liga", 1, true, None);
         assert_eq!(res.clubs_matched, 20);
         assert_eq!(res.selected_ids.len(), 20);
+        assert_eq!(classify_club_league("Atlético Astorga"), "Other Clubs");
+        assert_eq!(classify_club_league("Atlético Baleares"), "Other Clubs");
+        assert_eq!(classify_club_league("Barcelona SC"), "Other Clubs");
+        assert_eq!(classify_club_league("Atlético Pamplona"), "La Liga");
+        assert_eq!(classify_club_league("Elche"), "La Liga");
+        assert_eq!(classify_club_league("Levante"), "La Liga");
+        assert_eq!(classify_club_league("Real Oviedo"), "La Liga");
+        assert_eq!(classify_club_league("Almería"), "Other Clubs");
+        assert_eq!(classify_club_league("Valladolid"), "Other Clubs");
+        assert_eq!(classify_club_league("Burnley"), "Premier League");
+        assert_eq!(classify_club_league("Leeds United"), "Premier League");
+        assert_eq!(classify_club_league("Sunderland"), "Premier League");
+        assert_eq!(classify_club_league("Leicester"), "Other Clubs");
+        assert_eq!(classify_club_league("Cremonese"), "Serie A");
+        assert_eq!(classify_club_league("Pisa"), "Serie A");
+        assert_eq!(classify_club_league("Sassuolo"), "Serie A");
+        assert_eq!(classify_club_league("Monza"), "Other Clubs");
+        assert_eq!(classify_club_league("Hamburger SV"), "Bundesliga");
+        assert_eq!(classify_club_league("1. FC Köln"), "Bundesliga");
+        assert_eq!(classify_club_league("Bochum"), "Other Clubs");
+        assert_eq!(classify_club_league("Lorient"), "Ligue 1");
+        assert_eq!(classify_club_league("Paris FC"), "Ligue 1");
+        assert_eq!(classify_club_league("Metz"), "Ligue 1");
+        assert_eq!(classify_club_league("Reims"), "Other Clubs");
+    }
+
+    #[test]
+    fn live_league_field_overrides_static_fallback_for_future_seasons() {
+        // Simulates 2026/27: Burnley gets promoted to Premier League, random club promoted too.
+        let mut p1 = make_player(1, "Future Promotion FC", 150, 160, Some("position.striker"));
+        p1.fields.insert(FieldPath::from("league"), FieldValue::String("Premier League".into()));
+        let mut p2 = make_player(2, "Atlético Astorga", 100, 110, Some("position.striker"));
+        p2.fields.insert(FieldPath::from("league"), FieldValue::String("Spanish Federation Second Group 1".into()));
+
+        let roster = vec![p1, p2];
+        assert!(has_live_leagues(&roster));
+        let leagues = available_leagues(&roster);
+        assert_eq!(leagues, vec!["Premier League", "Spanish Federation Second Group 1"]);
+
+        let epl = pick_balanced_players_for_league(&roster, "Premier League", 5, true, None);
+        assert_eq!(epl.selected_ids, vec![EntityId(1)]);
+
+        let spain_d4 = pick_balanced_players_for_league(&roster, "Spanish Federation Second Group 1", 5, true, None);
+        assert_eq!(spain_d4.selected_ids, vec![EntityId(2)]);
     }
 
     #[test]

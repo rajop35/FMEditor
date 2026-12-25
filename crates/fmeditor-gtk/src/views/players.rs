@@ -7,7 +7,7 @@ use adw::prelude::*;
 use fmeditor_core::{
     backend::BackendMode,
     freeze::FreezeRule,
-    leagues::{classify_club_league, is_first_division_club, KNOWN_LEAGUES},
+    leagues::{available_leagues, entity_league, has_live_leagues, is_first_division_club, league_first_division_cap},
     model::{numeric_bounds, Entity, EntityId, EntityKind, FieldPath, FieldValue},
     search::SearchIndex,
 };
@@ -129,9 +129,6 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     league_lbl.add_css_class("retro-section");
     let league_combo = gtk::ComboBoxText::new();
     league_combo.append(Some("__all__"), "ALL LEAGUES");
-    for league in KNOWN_LEAGUES {
-        league_combo.append(Some(league), league);
-    }
     league_combo.set_active_id(Some("__all__"));
 
     let club_lbl = gtk::Label::new(Some("CLUB"));
@@ -159,6 +156,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     page.append(&pfilter_bar.widget);
 
     let syncing_clubs = Rc::new(std::cell::Cell::new(false));
+    let syncing_leagues = Rc::new(std::cell::Cell::new(false));
 
     // Fixed-split layout (replaces draggable GtkPaned slider so panes never overlap on mistouch).
     let split_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -269,7 +267,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                         if sel_club != "__all__" && cname != sel_club.as_str() {
                             continue;
                         }
-                        if sel_league != "__all__" && classify_club_league(cname) != sel_league.as_str() {
+                        if sel_league != "__all__" && entity_league(player) != sel_league.as_str() {
                             continue;
                         }
                     }
@@ -374,6 +372,32 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         })
     };
 
+    let rebuild_league_combo: Rc<dyn Fn()> = {
+        let all_players = Rc::clone(&all_players);
+        let league_combo = league_combo.clone();
+        let syncing = Rc::clone(&syncing_leagues);
+        Rc::new(move || {
+            syncing.set(true);
+            let prev = league_combo.active_id();
+            let leagues = available_leagues(&all_players.borrow());
+            league_combo.remove_all();
+            league_combo.append(Some("__all__"), "ALL LEAGUES");
+            for l in &leagues {
+                league_combo.append(Some(l), l);
+            }
+            if let Some(prev_id) = prev {
+                if prev_id == "__all__" || leagues.iter().any(|l| l == prev_id.as_str()) {
+                    league_combo.set_active_id(Some(&prev_id));
+                } else {
+                    league_combo.set_active_id(Some("__all__"));
+                }
+            } else {
+                league_combo.set_active_id(Some("__all__"));
+            }
+            syncing.set(false);
+        })
+    };
+
     // Populate Club dropdown from loaded players for the selected League, sorted by popularity (top-5 squad CA sum).
     let rebuild_club_combo: Rc<dyn Fn()> = {
         let all_players = Rc::clone(&all_players);
@@ -384,12 +408,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             syncing.set(true);
             let prev = club_combo.active_id();
             let sel_league = league_combo.active_id().unwrap_or_else(|| "__all__".into());
+            let players_ref = all_players.borrow();
+            let live_mode = has_live_leagues(&players_ref);
             let mut club_cas: HashMap<String, Vec<f64>> = HashMap::new();
-            for p in all_players.borrow().iter() {
+            for p in players_ref.iter() {
                 if let Some(FieldValue::String(cname)) = p.field("club_name") {
                     if !cname.is_empty()
-                        && is_first_division_club(cname)
-                        && (sel_league == "__all__" || classify_club_league(cname) == sel_league.as_str())
+                        && (live_mode || is_first_division_club(cname))
+                        && (sel_league == "__all__" || entity_league(p) == sel_league.as_str())
                     {
                         let ca = p.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
                         club_cas.entry(cname.clone()).or_default().push(ca);
@@ -406,10 +432,19 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 .collect();
             ranked_clubs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
+            let max_clubs = if sel_league == "__all__" {
+                300
+            } else if live_mode {
+                ranked_clubs.len()
+            } else {
+                league_first_division_cap(sel_league.as_str()).unwrap_or(300)
+            };
+            ranked_clubs.truncate(max_clubs);
+
             let present: BTreeSet<&str> = ranked_clubs.iter().map(|(n, _)| n.as_str()).collect();
             club_combo.remove_all();
             club_combo.append(Some("__all__"), "ALL CLUBS");
-            for (cname, _score) in ranked_clubs.iter().take(300) {
+            for (cname, _score) in &ranked_clubs {
                 club_combo.append(Some(cname), cname);
             }
             if let Some(prev_id) = prev {
@@ -426,6 +461,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     };
 
     // Initial render
+    rebuild_league_combo();
     rebuild_club_combo();
     render_list();
 
@@ -436,9 +472,12 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     quick_filter.connect_changed(move |_| rl_filter());
     let rcc_league = Rc::clone(&rebuild_club_combo);
     let rl_league = Rc::clone(&render_list);
+    let sync_league_cb = Rc::clone(&syncing_leagues);
     league_combo.connect_changed(move |_| {
-        rcc_league();
-        rl_league();
+        if !sync_league_cb.get() {
+            rcc_league();
+            rl_league();
+        }
     });
     let rl_club = Rc::clone(&render_list);
     let sync_club_cb = Rc::clone(&syncing_clubs);
@@ -478,6 +517,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let rl_ref = Rc::clone(&render_list);
     let rd_ref = Rc::clone(&render_detail);
     let sel_ref = Rc::clone(&selected_id);
+    let rebuild_league_combo_backend = Rc::clone(&rebuild_league_combo);
     let rebuild_club_combo_backend = Rc::clone(&rebuild_club_combo);
     state.on_refresh_kinds(
         vec![crate::ChangeKind::Entities, crate::ChangeKind::BackendSwapped],
@@ -486,6 +526,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             *idx_ref.borrow_mut() = SearchIndex::build(&fresh);
             *map_ref.borrow_mut() = fresh.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
             *all_ref.borrow_mut() = fresh;
+            rebuild_league_combo_backend();
             rebuild_club_combo_backend();
             rl_ref();
             if let Some(id) = *sel_ref.borrow() {
