@@ -599,6 +599,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 ("BUNDLED", include_str!("../../../../templates/player/wonderkid_booster.toml")),
                 ("BUNDLED", include_str!("../../../../templates/player/elite_striker.toml")),
                 ("BUNDLED", include_str!("../../../../templates/player/match_ready_heal.toml")),
+                ("BUNDLED", include_str!("../../../../templates/staff/cruyff.toml")),
                 ("BUNDLED", include_str!("../../../../templates/staff/world_class_coach.toml")),
                 ("BUNDLED", include_str!("../../../../templates/club/tycoon_takeover.toml")),
                 ("BUNDLED", include_str!("../../../../templates/club/youth_academy_max.toml")),

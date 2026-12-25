@@ -2,6 +2,7 @@ mod auto_pick;
 mod bulk_edit;
 mod attribute_toolbar;
 mod clubs;
+mod compare;
 mod dashboard;
 mod journal;
 mod player_filters;
@@ -28,6 +29,7 @@ pub fn build_stack(state: &AppState) -> gtk::Stack {
         match name {
             "dashboard" => dashboard::build(&page, state),
             "players" => players::build(&page, state),
+            "compare" => compare::build(&page, state),
             "bulk" => bulk_edit::build(&page, state),
             "clubs" => clubs::build(&page, state),
             "staff" => staff::build(&page, state),
@@ -57,7 +59,7 @@ pub fn navigation_list(stack: &gtk::Stack) -> gtk::Widget {
     sidebar.set_vexpand(true);
     wrapper.append(&sidebar);
 
-    let footer = gtk::Label::new(Some("v1.6.4 • Linux"));
+    let footer = gtk::Label::new(Some("v2.1.0 • Linux"));
     footer.add_css_class("retro-subtitle");
     footer.set_xalign(0.0);
     footer.set_margin_start(8);
@@ -90,10 +92,11 @@ fn page(title: &str, subtitle: &str) -> gtk::Box {
     page
 }
 
-fn views() -> [(&'static str, &'static str, &'static str); 9] {
+fn views() -> [(&'static str, &'static str, &'static str); 10] {
     [
         ("dashboard", "Dashboard", "Process link, save files, and status"),
         ("players", "Players", "Search and edit player attributes"),
+        ("compare", "Compare", "Compare two players side-by-side"),
         ("bulk", "Bulk Edit", "Apply formulas with preview and undo"),
         ("clubs", "Clubs", "Finances, facilities, kits, and squad"),
         ("staff", "Staff", "Coaches, scouts, and transfers"),

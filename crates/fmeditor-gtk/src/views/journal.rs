@@ -17,10 +17,17 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     cp_entry.set_hexpand(true);
     let cp_btn = gtk::Button::with_label("Save Checkpoint");
     cp_btn.add_css_class("retro-gold");
+    let freeze_mod_btn = gtk::Button::with_label("Freeze Modified");
+    freeze_mod_btn.add_css_class("retro-accent");
+    freeze_mod_btn.set_tooltip_text(Some("Lock every field modified in the current session journal"));
+    let reapply_freeze_btn = gtk::Button::with_label("Re-Apply Freezes");
+    reapply_freeze_btn.set_tooltip_text(Some("Push all saved Freeze rules back to the active game"));
     controls.append(&undo_btn);
     controls.append(&redo_btn);
     controls.append(&cp_entry);
     controls.append(&cp_btn);
+    controls.append(&freeze_mod_btn);
+    controls.append(&reapply_freeze_btn);
     page.append(&controls);
 
     // Export row
@@ -240,6 +247,57 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     redo_btn.connect_clicked(move |_| match st_r.apply_history(true) {
         Ok(m) => s_r.set_text(&m),
         Err(e) => s_r.set_text(&format!("{e}")),
+    });
+
+    let st_fm = state.clone();
+    let s_fm = status.clone();
+    freeze_mod_btn.connect_clicked(move |_| {
+        let batches = st_fm.journal.borrow().batches().to_vec();
+        let mut count = 0usize;
+        {
+            let mut mgr = st_fm.freezes.borrow_mut();
+            for batch in batches {
+                for ch in batch.changes {
+                    mgr.add(fmeditor_core::freeze::FreezeRule {
+                        entity_id: ch.entity_id,
+                        field: ch.field,
+                        value: ch.after,
+                    });
+                    count += 1;
+                }
+            }
+        }
+        if count == 0 {
+            s_fm.set_text("No modified fields in journal yet.");
+            return;
+        }
+        let _ = st_fm.persist_freezes_safe();
+        let msg = format!("Locked {count} modified field(s) into per-save freeze profile.");
+        s_fm.set_text(&msg);
+        st_fm.notify_kind(crate::ChangeKind::Freezes, &msg);
+    });
+
+    let st_rf = state.clone();
+    let s_rf = status.clone();
+    reapply_freeze_btn.connect_clicked(move |_| {
+        let rules = st_rf.freezes.borrow().rules.clone();
+        if rules.is_empty() {
+            s_rf.set_text("No saved freeze rules to apply.");
+            return;
+        }
+        let mut tx: std::collections::BTreeMap<fmeditor_core::model::EntityId, (std::collections::BTreeMap<fmeditor_core::model::FieldPath, fmeditor_core::model::FieldValue>, std::collections::BTreeMap<fmeditor_core::model::FieldPath, fmeditor_core::model::FieldValue>)> = std::collections::BTreeMap::new();
+        for rule in rules {
+            let entry = tx.entry(rule.entity_id).or_default();
+            entry.1.insert(rule.field, rule.value);
+        }
+        match st_rf.backend().apply_batch(&tx) {
+            Ok(()) => {
+                let msg = format!("Re-applied freeze rules across {} entity(ies).", tx.len());
+                s_rf.set_text(&msg);
+                st_rf.notify_changed(&msg);
+            }
+            Err(err) => s_rf.set_text(&format!("Could not re-apply freezes: {err}")),
+        }
     });
 
     let st_cp = state.clone();

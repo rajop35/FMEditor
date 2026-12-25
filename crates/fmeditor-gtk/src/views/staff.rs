@@ -31,12 +31,33 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     search.set_placeholder_text(Some("Search staff…"));
     let club_search = gtk::SearchEntry::new();
     club_search.set_placeholder_text(Some("Filter club…"));
-    club_search.set_width_chars(20);
+    club_search.set_width_chars(18);
+    let role_combo = gtk::ComboBoxText::new();
+    for (id, label) in [
+        ("all", "All Roles"),
+        ("Manager", "Manager"),
+        ("Asst Manager", "Asst Manager"),
+        ("Coach", "Coach"),
+        ("GK Coach", "GK Coach"),
+        ("Fitness Coach", "Fitness Coach"),
+        ("Scout", "Scout"),
+        ("Physio", "Physio"),
+        ("Director of Football", "Dir of Football"),
+        ("Head of Youth Dev", "Head of Youth"),
+        ("Data Analyst", "Data Analyst"),
+        ("Loan Manager", "Loan Manager"),
+        ("Sports Scientist", "Sports Scientist"),
+        ("Technical Director", "Technical Director"),
+    ] {
+        role_combo.append(Some(id), label);
+    }
+    role_combo.set_active_id(Some("all"));
     let count_lbl = gtk::Label::new(Some("0"));
     count_lbl.add_css_class("chip");
     count_lbl.add_css_class("chip-gold");
     controls.append(&search);
     controls.append(&club_search);
+    controls.append(&role_combo);
     controls.append(&count_lbl);
     page.append(&controls);
 
@@ -155,11 +176,13 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let list = list.clone();
         let search = search.clone();
         let club_search = club_search.clone();
+        let role_combo = role_combo.clone();
         let count_lbl = count_lbl.clone();
         let state = state.clone();
         Rc::new(move || {
             let q = search.text().trim().to_owned();
             let club_q = fold_ascii(club_search.text().trim());
+            let want_role = role_combo.active_id().unwrap_or_else(|| "all".into());
             while let Some(child) = list.first_child() {
                 list.remove(&child);
             }
@@ -188,6 +211,15 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 };
                 if !club_q.is_empty() && !fold_ascii(cname).contains(&club_q) {
                     continue;
+                }
+                if want_role != "all" {
+                    let srole = match s.field("role") {
+                        Some(FieldValue::String(r)) => r.as_str(),
+                        _ => "Staff",
+                    };
+                    if srole != want_role.as_str() {
+                        continue;
+                    }
                 }
                 matched += 1;
                 if ids.len() >= 250 {
@@ -253,6 +285,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let rl_club = Rc::clone(&render_list);
     let debounced_club = debounce(std::time::Duration::from_millis(60), move || rl_club());
     club_search.connect_search_changed(move |_| debounced_club());
+    let rl_role = Rc::clone(&render_list);
+    role_combo.connect_changed(move |_| rl_role());
 
     let filt_sel = Rc::clone(&filtered_ids);
     let sel_id = Rc::clone(&selected_id);

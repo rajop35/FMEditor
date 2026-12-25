@@ -261,6 +261,7 @@ mod tests {
             include_str!("../../../templates/player/wonderkid_booster.toml"),
             include_str!("../../../templates/player/elite_striker.toml"),
             include_str!("../../../templates/player/match_ready_heal.toml"),
+            include_str!("../../../templates/staff/cruyff.toml"),
             include_str!("../../../templates/staff/world_class_coach.toml"),
             include_str!("../../../templates/club/tycoon_takeover.toml"),
             include_str!("../../../templates/club/youth_academy_max.toml"),

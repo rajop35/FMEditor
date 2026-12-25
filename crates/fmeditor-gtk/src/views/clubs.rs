@@ -313,7 +313,15 @@ fn populate_club_detail(container: &gtk::Box, club: &Entity, state: &AppState) {
         fac_box.append(&facility_row(club, label, path, state));
     }
     fac_box.append(&section_label("Stadium"));
+    if let Some(FieldValue::String(sname)) = club.field("stadium.name") {
+        let sn = gtk::Label::new(Some(&format!("Home Ground: {sname}")));
+        sn.add_css_class("retro-mono");
+        sn.set_xalign(0.0);
+        fac_box.append(&sn);
+    }
     fac_box.append(&numeric_row(club, "Stadium Capacity (seats)", "stadium.capacity", 0.0, 250_000.0, 1_000.0, state));
+    fac_box.append(&numeric_row(club, "Seated Capacity", "stadium.seated", 0.0, 250_000.0, 1_000.0, state));
+    fac_box.append(&numeric_row(club, "Expansion Capacity", "stadium.expansion", 0.0, 250_000.0, 1_000.0, state));
     notebook.append_page(&fac_box, Some(&gtk::Label::new(Some("FACILITIES & STADIUM"))));
 
     // Tab 3: Kit Colors

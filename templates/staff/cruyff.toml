@@ -1,0 +1,98 @@
+name = "Cruyff"
+kind = "staff"
+description = "Total Football mastermind: raises every helpful staff attribute above 17 (18-20, CA/PA 200) while keeping Discipline balanced at 15 so players stay motivated and harmonious."
+variables = []
+
+# Ability
+[[rules]]
+field = "attributes.ca"
+mode = "floor"
+value = { type = "u8", value = 195 }
+
+[[rules]]
+field = "attributes.pa"
+mode = "floor"
+value = { type = "u8", value = 200 }
+
+# Helpful Coaching, Tactical, Scouting & Man-Management Attributes (all > 17)
+[[rules]]
+field = "attributes.coaching"
+mode = "floor"
+value = { type = "u8", value = 19 }
+
+[[rules]]
+field = "attributes.tactical"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.working_with_youngsters"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.judging_ability"
+mode = "floor"
+value = { type = "u8", value = 19 }
+
+[[rules]]
+field = "attributes.judging_potential"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.man_management"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.motivating"
+mode = "floor"
+value = { type = "u8", value = 19 }
+
+[[rules]]
+field = "attributes.adaptability"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+# Additional staff attributes (for demo / extended schemas — skipped automatically if absent)
+[[rules]]
+field = "attributes.mental"
+mode = "floor"
+value = { type = "u8", value = 19 }
+
+[[rules]]
+field = "attributes.scouting"
+mode = "floor"
+value = { type = "u8", value = 19 }
+
+[[rules]]
+field = "attributes.sports_science"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.defending_coaching"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.attacking_coaching"
+mode = "floor"
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "attributes.fitness_coaching"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.goalkeeping_coaching"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+# Balanced Discipline: firm enough to keep standards without harsh morale clashes
+[[rules]]
+field = "attributes.discipline"
+mode = "set"
+value = { type = "u8", value = 15 }

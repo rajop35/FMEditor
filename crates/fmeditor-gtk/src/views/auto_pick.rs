@@ -6,6 +6,7 @@ use adw::prelude::*;
 use fmeditor_core::{
     leagues::{available_leagues, pick_balanced_players_for_league, player_best_slot, PositionSlot},
     model::{Entity, EntityId, EntityKind, FieldValue},
+    settings::{DraftPreset, DraftPresetStore},
     target_list::{TargetEntry, TargetList},
 };
 use std::{
@@ -107,6 +108,23 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     controls.append(&preview_btn);
     controls.append(&save_btn);
     panel.append(&controls);
+
+    // Saved Draft Presets row
+    let preset_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let preset_combo = gtk::ComboBoxText::new();
+    preset_combo.set_hexpand(true);
+    let preset_name_entry = gtk::Entry::new();
+    preset_name_entry.set_placeholder_text(Some("Preset name…"));
+    preset_name_entry.set_width_chars(18);
+    let load_preset_btn = gtk::Button::with_label("Load Preset");
+    let save_preset_btn = gtk::Button::with_label("Save Preset");
+    let del_preset_btn = gtk::Button::with_label("Delete Preset");
+    preset_row.append(&preset_combo);
+    preset_row.append(&load_preset_btn);
+    preset_row.append(&preset_name_entry);
+    preset_row.append(&save_preset_btn);
+    preset_row.append(&del_preset_btn);
+    panel.append(&preset_row);
     page.append(&panel);
 
     // ── Summary Badges ───────────────────────────────────────────────────────
@@ -422,6 +440,97 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         rl_swap();
         rp_swap(false);
     });
+
+    // Draft preset store wiring
+    let preset_store = Rc::new(RefCell::new(DraftPresetStore::load_default()));
+    let refresh_preset_combo = {
+        let ps = Rc::clone(&preset_store);
+        let pc = preset_combo.clone();
+        Rc::new(move || {
+            let prev = pc.active_id();
+            pc.remove_all();
+            let p_ref = ps.borrow();
+            for p in &p_ref.presets {
+                pc.append(Some(&p.name), &format!("{} ({}, {}/club, CA≤{})", p.name, p.league, p.per_club, p.max_ca));
+            }
+            if let Some(pid) = prev.filter(|id| p_ref.get(id.as_str()).is_some()) {
+                pc.set_active_id(Some(&pid));
+            } else if let Some(first) = p_ref.presets.first() {
+                pc.set_active_id(Some(&first.name));
+            }
+        })
+    };
+    refresh_preset_combo();
+
+    {
+        let ps = Rc::clone(&preset_store);
+        let pc = preset_combo.clone();
+        let lg = league_combo.clone();
+        let sp = per_club_spin.clone();
+        let mc = max_ca_spin.clone();
+        let ec = Rc::clone(&excluded_clubs);
+        let sl = Rc::clone(&syncing_leagues);
+        let rp = Rc::clone(&render_preview);
+        let sn = status_note.clone();
+        load_preset_btn.connect_clicked(move |_| {
+            let Some(name) = pc.active_id() else { return };
+            let Some(p) = ps.borrow().get(name.as_str()).cloned() else { return };
+            sl.set(true);
+            lg.set_active_id(Some(&p.league));
+            sl.set(false);
+            sp.set_value(p.per_club as f64);
+            mc.set_value(p.max_ca as f64);
+            *ec.borrow_mut() = p.excluded_clubs.into_iter().collect();
+            rp(false);
+            sn.set_text(&format!("Loaded draft preset '{}'.", p.name));
+        });
+    }
+    {
+        let ps = Rc::clone(&preset_store);
+        let ne = preset_name_entry.clone();
+        let lg = league_combo.clone();
+        let sp = per_club_spin.clone();
+        let mc = max_ca_spin.clone();
+        let ec = Rc::clone(&excluded_clubs);
+        let rpc = Rc::clone(&refresh_preset_combo);
+        let sn = status_note.clone();
+        save_preset_btn.connect_clicked(move |_| {
+            let name = ne.text().trim().to_owned();
+            if name.is_empty() {
+                sn.set_text("Enter a preset name before saving.");
+                return;
+            }
+            let Some(league) = lg.active_id().map(|s| s.to_string()) else { return };
+            ps.borrow_mut().upsert(DraftPreset {
+                name: name.clone(),
+                league,
+                per_club: sp.value().round().max(1.0) as usize,
+                max_ca: mc.value().round().clamp(1.0, 200.0) as u8,
+                excluded_clubs: ec.borrow().iter().cloned().collect(),
+            });
+            match ps.borrow().save_default() {
+                Ok(()) => {
+                    ne.set_text("");
+                    rpc();
+                    sn.set_text(&format!("Saved draft preset '{name}'."));
+                }
+                Err(err) => sn.set_text(&format!("Could not save preset: {err}")),
+            }
+        });
+    }
+    {
+        let ps = Rc::clone(&preset_store);
+        let pc = preset_combo.clone();
+        let rpc = Rc::clone(&refresh_preset_combo);
+        let sn = status_note.clone();
+        del_preset_btn.connect_clicked(move |_| {
+            let Some(name) = pc.active_id() else { return };
+            ps.borrow_mut().delete(name.as_str());
+            let _ = ps.borrow().save_default();
+            rpc();
+            sn.set_text(&format!("Deleted draft preset '{name}'."));
+        });
+    }
 
     // Show initial preview right away so the tab feels alive immediately.
     render_preview(false);

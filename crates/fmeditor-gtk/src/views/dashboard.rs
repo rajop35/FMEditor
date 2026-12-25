@@ -114,7 +114,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let attach_rw_btn = gtk::Button::with_label("Attach Read-Write");
     attach_rw_btn.add_css_class("retro-accent");
     let demo_btn = gtk::Button::with_label("Demo Mode");
-    let proc_hint = gtk::Label::new(Some("Loads real players/clubs/staff from running FM26"));
+    let proc_hint = gtk::Label::new(Some("Loads real players, staff, and clubs from running FM26"));
     proc_hint.add_css_class("retro-dim");
     scan_row.append(&scan_btn);
     scan_row.append(&attach_ro_btn);
@@ -122,6 +122,16 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     scan_row.append(&demo_btn);
     scan_row.append(&proc_hint);
     proc_panel.append(&scan_row);
+
+    let auto_attach_chk = gtk::CheckButton::with_label("Auto-attach to FM26 on launch (Read-Write)");
+    auto_attach_chk.set_active(fmeditor_core::settings::AppSettings::load_default().auto_attach_on_launch);
+    auto_attach_chk.connect_toggled(|chk| {
+        let s = fmeditor_core::settings::AppSettings {
+            auto_attach_on_launch: chk.is_active(),
+        };
+        let _ = s.save_default();
+    });
+    proc_panel.append(&auto_attach_chk);
 
     let proc_output = gtk::Label::new(Some("Press SCAN to inspect running processes for fm.exe and game_plugin.dll."));
     proc_output.add_css_class("retro-mono");

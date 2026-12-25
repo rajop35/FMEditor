@@ -662,6 +662,37 @@ fn build_ui(app: &adw::Application) {
     root.append(&statusbar);
     window.set_content(Some(&root));
     window.present();
+
+    // Optional Auto-Attach on Launch (configured on Dashboard)
+    if fmeditor_core::settings::AppSettings::load_default().auto_attach_on_launch {
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let candidates = fmeditor_linux::discovery::scan_processes();
+            let chosen = candidates.into_iter().find(|c| c.module_base.is_some());
+            let result = match chosen {
+                Some(cand) => {
+                    let pid = cand.pid;
+                    fmeditor_linux::fm26_live::Fm26LiveBackend::attach(cand, true)
+                        .map(|be| (pid, be))
+                }
+                None => Err(anyhow::anyhow!("no running FM26 process with game_plugin.dll")),
+            };
+            let _ = tx.send_blocking(result);
+        });
+        let st_aa = state.clone();
+        glib::spawn_future_local(async move {
+            if let Ok(Ok((pid, backend))) = rx.recv().await {
+                *st_aa.detected_pid.borrow_mut() = Some(pid);
+                let msg = format!(
+                    "Auto-attached to FM26 PID {pid} ({} players, {} clubs, {} staff).",
+                    backend.entity_count(fmeditor_core::EntityKind::Player),
+                    backend.entity_count(fmeditor_core::EntityKind::Club),
+                    backend.entity_count(fmeditor_core::EntityKind::Staff),
+                );
+                st_aa.set_backend(Arc::new(backend), &msg);
+            }
+        });
+    }
 }
 
 fn format_ram_usage() -> String {
