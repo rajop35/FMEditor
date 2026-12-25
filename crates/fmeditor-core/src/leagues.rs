@@ -195,11 +195,14 @@ pub struct LeagueAutoPickResult {
 /// Picks up to `per_club` position-balanced players from every first-division club in `league`.
 /// Hard invariant: **at most 1 GK per club**, even when `per_club` exceeds the 8 position slots
 /// or a club lacks outfield players in some slot.
+/// When `max_ca` is `Some(cap)`, club popularity is still ranked on the full squad, while only
+/// players with `CA <= cap` are eligible to be drafted.
 pub fn pick_balanced_players_for_league(
     players: &[Entity],
     league: &str,
     per_club: usize,
     cap_top_division: bool,
+    max_ca: Option<u8>,
 ) -> LeagueAutoPickResult {
     if per_club == 0 {
         return LeagueAutoPickResult {
@@ -260,9 +263,17 @@ pub fn pick_balanced_players_for_league(
     let mut short_clubs = 0usize;
 
     for (_club, _score, indices) in &ranked_clubs {
+        let eligible: Vec<usize> = match max_ca {
+            Some(cap) => indices
+                .iter()
+                .copied()
+                .filter(|&idx| player_ca(idx) <= f64::from(cap))
+                .collect(),
+            None => indices.clone(),
+        };
         let mut buckets: HashMap<PositionSlot, Vec<usize>> = HashMap::new();
-        let mut slot_by_idx: HashMap<usize, Option<PositionSlot>> = HashMap::with_capacity(indices.len());
-        for &idx in indices {
+        let mut slot_by_idx: HashMap<usize, Option<PositionSlot>> = HashMap::with_capacity(eligible.len());
+        for &idx in &eligible {
             let slot = player_best_slot(&players[idx]);
             slot_by_idx.insert(idx, slot);
             if let Some(s) = slot {
@@ -320,7 +331,7 @@ pub fn pick_balanced_players_for_league(
 
         // Fallback: fill remaining picks with highest-CA unselected outfield players (never 2nd GK).
         if picked.len() < per_club {
-            for &idx in indices {
+            for &idx in &eligible {
                 if picked.len() >= per_club {
                     break;
                 }
@@ -396,7 +407,7 @@ mod tests {
             make_player(8, "Barcelona", 190, 198, Some("position.attacking_midfield_right")),
             make_player(9, "Barcelona", 187, 190, Some("position.striker")),
         ];
-        let res = pick_balanced_players_for_league(&roster, "La Liga", 8, true);
+        let res = pick_balanced_players_for_league(&roster, "La Liga", 8, true, None);
         assert_eq!(res.clubs_matched, 1);
         assert_eq!(res.selected_ids.len(), 8);
         assert_eq!(count_gks(&roster, &res.selected_ids), 1);
@@ -415,7 +426,7 @@ mod tests {
             make_player(6, "Barcelona", 190, 198, Some("position.striker")),
             make_player(7, "Barcelona", 187, 192, Some("position.attacking_midfield_left")),
         ];
-        let res = pick_balanced_players_for_league(&roster, "La Liga", 5, true);
+        let res = pick_balanced_players_for_league(&roster, "La Liga", 5, true, None);
         assert_eq!(res.selected_ids.len(), 5);
         assert_eq!(count_gks(&roster, &res.selected_ids), 1);
         for expected in [1, 3, 4, 5, 6] {
@@ -441,7 +452,7 @@ mod tests {
         for (i, pos) in outfield.iter().enumerate() {
             roster.push(make_player(10 + i as u32, "Real Madrid", 180 - i as u8, 185, Some(pos)));
         }
-        let res = pick_balanced_players_for_league(&roster, "La Liga", 12, true);
+        let res = pick_balanced_players_for_league(&roster, "La Liga", 12, true, None);
         assert_eq!(res.selected_ids.len(), 12);
         assert_eq!(count_gks(&roster, &res.selected_ids), 1);
         assert!(res.selected_ids.contains(&EntityId(1)));
@@ -458,7 +469,7 @@ mod tests {
             make_player(4, "Sevilla", 160, 165, Some("position.centre_back")),
             make_player(5, "Sevilla", 155, 160, Some("position.centre_back")),
         ];
-        let res = pick_balanced_players_for_league(&roster, "La Liga", 5, true);
+        let res = pick_balanced_players_for_league(&roster, "La Liga", 5, true, None);
         assert_eq!(res.selected_ids.len(), 4); // 1 GK + 3 CB (2nd GK excluded!)
         assert_eq!(res.short_clubs, 1);
         assert_eq!(count_gks(&roster, &res.selected_ids), 1);
@@ -483,9 +494,27 @@ mod tests {
                 Some("position.striker"),
             ));
         }
-        let res = pick_balanced_players_for_league(&roster, "La Liga", 1, true);
+        let res = pick_balanced_players_for_league(&roster, "La Liga", 1, true, None);
         assert_eq!(res.clubs_matched, 20);
         assert_eq!(res.selected_ids.len(), 20);
+    }
+
+    #[test]
+    fn auto_pick_max_ca_excludes_players_at_or_above_cap() {
+        let roster = vec![
+            make_player(1, "Barcelona", 185, 190, Some("position.goalkeeper")),
+            make_player(2, "Barcelona", 145, 160, Some("position.goalkeeper")),
+            make_player(3, "Barcelona", 150, 175, Some("position.striker")),
+            make_player(4, "Barcelona", 149, 170, Some("position.striker")),
+            make_player(5, "Barcelona", 140, 165, Some("position.centre_back")),
+        ];
+        let res = pick_balanced_players_for_league(&roster, "La Liga", 3, true, Some(149));
+        assert_eq!(res.selected_ids.len(), 3);
+        assert!(res.selected_ids.contains(&EntityId(2)));
+        assert!(res.selected_ids.contains(&EntityId(4)));
+        assert!(res.selected_ids.contains(&EntityId(5)));
+        assert!(!res.selected_ids.contains(&EntityId(1)));
+        assert!(!res.selected_ids.contains(&EntityId(3)));
     }
 
     #[test]

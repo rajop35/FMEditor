@@ -67,6 +67,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         "Number of players picked per club (balanced positions, always max 1 GK)",
     ));
 
+    let max_ca_lbl = gtk::Label::new(Some("MAX CA"));
+    max_ca_lbl.add_css_class("retro-section");
+    let max_ca_spin = gtk::SpinButton::with_range(1.0, 200.0, 1.0);
+    max_ca_spin.set_value(149.0);
+    max_ca_spin.set_tooltip_text(Some(
+        "Only draft players with CA at or below this value (149 = strictly below 150)",
+    ));
+
     let list_name_entry = gtk::Entry::new();
     list_name_entry.set_hexpand(true);
     list_name_entry.set_placeholder_text(Some(
@@ -81,6 +89,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     controls.append(&league_combo);
     controls.append(&per_club_lbl);
     controls.append(&per_club_spin);
+    controls.append(&max_ca_lbl);
+    controls.append(&max_ca_spin);
     controls.append(&list_name_entry);
     controls.append(&preview_btn);
     controls.append(&save_btn);
@@ -131,6 +141,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let store = Rc::clone(&store);
         let league_combo = league_combo.clone();
         let per_club_spin = per_club_spin.clone();
+        let max_ca_spin = max_ca_spin.clone();
         let list_name_entry = list_name_entry.clone();
         let clubs_stat = clubs_stat.clone();
         let players_stat = players_stat.clone();
@@ -143,12 +154,13 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 return;
             };
             let per_club = per_club_spin.value().round().max(1.0) as usize;
+            let max_ca = max_ca_spin.value().round().clamp(1.0, 200.0) as u8;
             let Ok(players) = state.backend().list_entities(EntityKind::Player) else {
                 status_note.set_text("[ERR] Could not load players from active backend.");
                 return;
             };
 
-            let result = pick_balanced_players_for_league(&players, &league, per_club, true);
+            let result = pick_balanced_players_for_league(&players, &league, per_club, true, Some(max_ca));
             *last_preview.borrow_mut() = result.selected_ids.clone();
 
             clubs_stat.set_text(&format!("{} CLUBS", result.clubs_matched));
@@ -272,7 +284,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     String::new()
                 };
                 status_note.set_text(&format!(
-                    "Preview ready: {} player(s) across {} clubs in {league} (max 1 GK/club){short_note}.",
+                    "Preview ready: {} player(s) across {} clubs in {league} (CA ≤ {max_ca}, max 1 GK/club){short_note}.",
                     result.selected_ids.len(),
                     result.clubs_matched
                 ));
@@ -291,6 +303,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     let rp_spin = Rc::clone(&render_preview);
     per_club_spin.connect_value_changed(move |_| rp_spin(false));
+
+    let rp_ca = Rc::clone(&render_preview);
+    max_ca_spin.connect_value_changed(move |_| rp_ca(false));
 
     let rp_swap = Rc::clone(&render_preview);
     state.on_refresh_kinds(vec![crate::ChangeKind::BackendSwapped], move || {
