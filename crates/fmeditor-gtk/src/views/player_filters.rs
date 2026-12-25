@@ -53,7 +53,7 @@ impl PlayerFilterBar {
             flow.insert(&lg, -1);
 
             let cl = gtk::SearchEntry::new();
-            cl.set_placeholder_text(Some("Club name…"));
+            cl.set_placeholder_text(Some("Club…"));
             cl.set_width_chars(14);
             flow.insert(&cl, -1);
             (Some(lg), Some(cl))
@@ -97,7 +97,7 @@ impl PlayerFilterBar {
         let pa_min = mk_spin(1.0, 200.0, 1.0, "Minimum PA");
         let pa_max = mk_spin(1.0, 200.0, 200.0, "Maximum PA");
 
-        let reset_btn = gtk::Button::with_label("[RESET]");
+        let reset_btn = gtk::Button::with_label("Reset");
         reset_btn.set_tooltip_text(Some("Reset all player filters"));
 
         flow.insert(&group(vec![mk_lbl("POS").upcast(), pos_combo.clone().upcast()]), -1);

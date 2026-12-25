@@ -127,7 +127,7 @@ impl AppState {
             }
         }
         let freeze_count = self.freezes.borrow().rules.len();
-        self.freeze_pill.set_text(&format!("❄ {freeze_count} FREEZE"));
+        self.freeze_pill.set_text(&format!("{freeze_count} Freeze"));
         self.freeze_pill.remove_css_class("led-freeze");
         self.freeze_pill.remove_css_class("led-freeze-idle");
         self.freeze_pill.add_css_class(if freeze_count == 0 { "led-freeze-idle" } else { "led-freeze" });
@@ -461,7 +461,7 @@ fn build_ui(app: &adw::Application) {
     }
 
     let status_label = gtk::Label::new(Some(
-        "[READY] DEMO DATABASE LOADED  //  12 CLUBS  •  180 PLAYERS  •  45 STAFF",
+        "Demo database loaded — 12 clubs, 180 players, 45 staff",
     ));
     status_label.set_xalign(0.0);
     status_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -475,7 +475,7 @@ fn build_ui(app: &adw::Application) {
     let mode_pill = gtk::Label::new(Some("● DEMO"));
     mode_pill.add_css_class("led-pill");
     mode_pill.add_css_class("led-demo");
-    let freeze_pill = gtk::Label::new(Some("❄ 0 FREEZE"));
+    let freeze_pill = gtk::Label::new(Some("0 Freeze"));
     freeze_pill.add_css_class("led-pill");
     freeze_pill.add_css_class("led-freeze-idle");
 
@@ -509,7 +509,7 @@ fn build_ui(app: &adw::Application) {
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("FMEditor 26 // Linux Retro Edition")
+        .title("FMEditor 26")
         .default_width(1320)
         .default_height(840)
         .build();
@@ -520,7 +520,7 @@ fn build_ui(app: &adw::Application) {
     let undo_state = state.clone();
     undo_action.connect_activate(move |_, _| {
         if let Err(err) = undo_state.apply_history(false) {
-            undo_state.status_label.set_text(&format!("[ERR] {err}"));
+            undo_state.status_label.set_text(&format!("Error: {err}"));
         }
     });
     app.add_action(&undo_action);
@@ -530,7 +530,7 @@ fn build_ui(app: &adw::Application) {
     let redo_state = state.clone();
     redo_action.connect_activate(move |_, _| {
         if let Err(err) = redo_state.apply_history(true) {
-            redo_state.status_label.set_text(&format!("[ERR] {err}"));
+            redo_state.status_label.set_text(&format!("Error: {err}"));
         }
     });
     app.add_action(&redo_action);
@@ -539,28 +539,32 @@ fn build_ui(app: &adw::Application) {
     // Header scoreboard bar
     let header = adw::HeaderBar::new();
     let brand_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let brand = gtk::Label::new(Some("⚽  FMEDITOR 26  //  LINUX"));
+    let brand = gtk::Label::new(Some("FMEDITOR 26"));
     brand.add_css_class("retro-brand");
-    let sub = gtk::Label::new(Some("RETRO REAL-TIME MEMORY & SAVE WORKBENCH"));
+    let sub = gtk::Label::new(Some("REAL-TIME MEMORY WORKBENCH"));
     sub.add_css_class("retro-subtitle");
     brand_box.append(&brand);
     brand_box.append(&sub);
     header.set_title_widget(Some(&brand_box));
 
-    let undo_btn = gtk::Button::with_label("↶ UNDO");
-    let redo_btn = gtk::Button::with_label("↷ REDO");
+    let undo_btn = gtk::Button::with_label("Undo");
+    let redo_btn = gtk::Button::with_label("Redo");
     let us = state.clone();
     undo_btn.connect_clicked(move |_| {
         if let Err(err) = us.apply_history(false) {
-            us.status_label.set_text(&format!("[ERR] {err}"));
+            us.status_label.set_text(&format!("Error: {err}"));
         }
     });
     let rs = state.clone();
     redo_btn.connect_clicked(move |_| {
         if let Err(err) = rs.apply_history(true) {
-            rs.status_label.set_text(&format!("[ERR] {err}"));
+            rs.status_label.set_text(&format!("Error: {err}"));
         }
     });
+    let sidebar_btn = gtk::ToggleButton::with_label("☰");
+    sidebar_btn.set_active(true);
+    sidebar_btn.set_tooltip_text(Some("Hide / show left navigation sidebar (Ctrl+B)"));
+    header.pack_start(&sidebar_btn);
     header.pack_start(&undo_btn);
     header.pack_start(&redo_btn);
 
@@ -580,14 +584,14 @@ fn build_ui(app: &adw::Application) {
         Ok(sender) => Some(sender),
         Err(error) => {
             tracing::error!(%error, "could not start freeze worker");
-            status_label.set_text(&format!("[ERR] Could not start freeze worker: {error}"));
+            status_label.set_text(&format!("Could not start freeze worker: {error}"));
             None
         }
     };
     glib::timeout_add_seconds_local(1, move || {
         let backend = Arc::clone(&backend_cell.borrow());
         let rules = manager.borrow().rules.clone();
-        freeze_pill_timer.set_text(&format!("❄ {} FREEZE", rules.len()));
+        freeze_pill_timer.set_text(&format!("{} Freeze", rules.len()));
         if rules.is_empty() {
             freeze_pill_timer.remove_css_class("led-freeze");
             freeze_pill_timer.add_css_class("led-freeze-idle");
@@ -619,6 +623,22 @@ fn build_ui(app: &adw::Application) {
     let content_page = adw::NavigationPage::new(&stack, "FM26 WORKBENCH");
     split.set_sidebar(Some(&sidebar_page));
     split.set_content(Some(&content_page));
+    split.set_show_content(true);
+
+    let split_toggle = split.clone();
+    sidebar_btn.connect_toggled(move |btn| {
+        let show = btn.is_active();
+        split_toggle.set_collapsed(!show);
+        split_toggle.set_show_content(true);
+    });
+
+    let toggle_sidebar_action = gtk::gio::SimpleAction::new("toggle_sidebar", None);
+    let sb_btn_action = sidebar_btn.clone();
+    toggle_sidebar_action.connect_activate(move |_, _| {
+        sb_btn_action.set_active(!sb_btn_action.is_active());
+    });
+    app.add_action(&toggle_sidebar_action);
+    app.set_accels_for_action("app.toggle_sidebar", &["<Control>b"]);
 
     // Retro footer status bar
     let statusbar = gtk::Box::new(gtk::Orientation::Horizontal, 12);

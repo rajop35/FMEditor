@@ -97,12 +97,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     let list_name_entry = gtk::Entry::new();
     list_name_entry.set_hexpand(true);
-    list_name_entry.set_placeholder_text(Some(
-        "Optional list name (default: e.g. La Liga (5/club))",
-    ));
+    list_name_entry.set_placeholder_text(Some("List name (optional)"));
 
-    let preview_btn = gtk::Button::with_label("[PREVIEW]");
-    let save_btn = gtk::Button::with_label("[⚡ AUTO-PICK → SAVE LIST]");
+    let preview_btn = gtk::Button::with_label("Preview");
+    let save_btn = gtk::Button::with_label("Draft & Save List");
     save_btn.add_css_class("retro-gold");
 
     controls.append(&league_lbl);
@@ -132,7 +130,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     short_stat.add_css_class("chip");
     short_stat.add_css_class("chip-ban");
     short_stat.set_visible(false);
-    let status_note = gtk::Label::new(Some("Click [PREVIEW] or [⚡ AUTO-PICK → SAVE LIST] to generate picks."));
+    let status_note = gtk::Label::new(Some("Adjust options and save when ready."));
     status_note.add_css_class("retro-dim");
     status_note.set_hexpand(true);
     status_note.set_xalign(0.0);
@@ -189,7 +187,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             let per_club = per_club_spin.value().round().max(1.0) as usize;
             let max_ca = max_ca_spin.value().round().clamp(1.0, 200.0) as u8;
             let Ok(players) = state.backend().list_entities(EntityKind::Player) else {
-                status_note.set_text("[ERR] Could not load players from active backend.");
+                status_note.set_text("Could not load players from active backend.");
                 return;
             };
 
@@ -209,7 +207,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 lbl.add_css_class("retro-section");
                 excluded_bar.insert(&lbl, -1);
                 for cname in &excl_ref {
-                    let restore_btn = gtk::Button::with_label(&format!("{cname}  ↺"));
+                    let restore_btn = gtk::Button::with_label(&format!("{cname} ×"));
                     restore_btn.set_tooltip_text(Some("Restore this club back into the draft"));
                     let ec = Rc::clone(&excluded_clubs);
                     let rs = Rc::clone(&render_slot);
@@ -222,7 +220,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     });
                     excluded_bar.insert(&restore_btn, -1);
                 }
-                let reset_btn = gtk::Button::with_label("[RESTORE ALL]");
+                let reset_btn = gtk::Button::with_label("Restore All");
                 reset_btn.add_css_class("retro-accent");
                 let ec = Rc::clone(&excluded_clubs);
                 let rs = Rc::clone(&render_slot);
@@ -293,7 +291,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 expander.set_expanded(false);
                 expander.set_hexpand(true);
 
-                let rm_club_btn = gtk::Button::with_label("[× REMOVE]");
+                let rm_club_btn = gtk::Button::with_label("Remove");
                 rm_club_btn.add_css_class("retro-danger");
                 rm_club_btn.set_valign(gtk::Align::Start);
                 rm_club_btn.set_tooltip_text(Some("Exclude this club from the Scout Draft"));
@@ -366,11 +364,11 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 next_store.lists.push(list);
                 next_store.set_last_used(list_name.clone());
                 let msg = format!(
-                    "[AUTO-PICK] Saved '{list_name}' with {} player(s) across {clubs_saved} clubs (CA ≤ {max_ca}, max 1 GK/club).",
+                    "Saved '{list_name}' — {} player(s) across {clubs_saved} clubs (CA ≤ {max_ca}, max 1 GK/club).",
                     active_ids.len()
                 );
                 if let Err(err) = state.commit_target_lists(next_store, &msg) {
-                    status_note.set_text(&format!("[ERR] Could not save auto-picked list: {err}"));
+                    status_note.set_text(&format!("Could not save list: {err}"));
                 } else {
                     status_note.set_text(&msg);
                     list_name_entry.set_text("");

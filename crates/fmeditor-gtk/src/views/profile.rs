@@ -63,8 +63,8 @@ pub fn build(page: &gtk::Box) {
     let pe_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let pe_entry = gtk::Entry::new();
     pe_entry.set_hexpand(true);
-    pe_entry.set_placeholder_text(Some("/path/to/fm_Data/Plugins/x86_64/game_plugin.dll"));
-    let pe_btn = gtk::Button::with_label("[INSPECT PE64]");
+    pe_entry.set_placeholder_text(Some("Path to game_plugin.dll"));
+    let pe_btn = gtk::Button::with_label("Inspect DLL");
     pe_btn.add_css_class("retro-gold");
     pe_row.append(&pe_entry);
     pe_row.append(&pe_btn);
@@ -81,7 +81,7 @@ pub fn build(page: &gtk::Box) {
     pe_btn.connect_clicked(move |_| {
         let path_str = pe_entry.text().trim().to_owned();
         if path_str.is_empty() {
-            pe_out_cb.set_text("[ERR] Enter a path to game_plugin.dll first.");
+            pe_out_cb.set_text("Enter a path to game_plugin.dll first.");
             return;
         }
         let path = Path::new(&path_str);
@@ -104,7 +104,7 @@ pub fn build(page: &gtk::Box) {
                     info.sections.len()
                 ));
             }
-            Err(err) => pe_out_cb.set_text(&format!("[ERR] Could not parse PE64 file: {err}")),
+            Err(err) => pe_out_cb.set_text(&format!("Could not parse PE64 file: {err}")),
         }
     });
     content.append(&pe_panel);
@@ -117,8 +117,8 @@ pub fn build(page: &gtk::Box) {
     let pattern_entry = gtk::Entry::new();
     pattern_entry.set_hexpand(true);
     pattern_entry.set_text("48 8B ?? 90");
-    pattern_entry.set_placeholder_text(Some("Hex bytes with ?? wildcards, e.g. 48 8B ?? ??"));
-    let scan_btn = gtk::Button::with_label("[TEST PATTERN]");
+    pattern_entry.set_placeholder_text(Some("Hex bytes with ?? wildcards"));
+    let scan_btn = gtk::Button::with_label("Test Pattern");
     scan_btn.add_css_class("retro-accent");
     aob_row.append(&pattern_entry);
     aob_row.append(&scan_btn);
@@ -144,7 +144,7 @@ pub fn build(page: &gtk::Box) {
                     hits.len()
                 ));
             }
-            Err(err) => aob_out_cb.set_text(&format!("[ERR] Invalid AOB pattern: {err}")),
+            Err(err) => aob_out_cb.set_text(&format!("Invalid AOB pattern: {err}")),
         }
     });
     content.append(&aob_panel);

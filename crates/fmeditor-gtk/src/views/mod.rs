@@ -45,7 +45,7 @@ pub fn build_stack(state: &AppState) -> gtk::Stack {
 pub fn navigation_list(stack: &gtk::Stack) -> gtk::Widget {
     let wrapper = gtk::Box::new(gtk::Orientation::Vertical, 6);
     wrapper.add_css_class("retro-sidebar");
-    let label = gtk::Label::new(Some(" // MODULES"));
+    let label = gtk::Label::new(Some("MODULES"));
     label.add_css_class("retro-section");
     label.set_xalign(0.0);
     label.set_margin_top(6);
@@ -57,7 +57,7 @@ pub fn navigation_list(stack: &gtk::Stack) -> gtk::Widget {
     sidebar.set_vexpand(true);
     wrapper.append(&sidebar);
 
-    let footer = gtk::Label::new(Some("BUILD v1.6.4\nLINUX / WAYLAND\nFM26 • NO SQLITE"));
+    let footer = gtk::Label::new(Some("v1.6.4 • Linux"));
     footer.add_css_class("retro-subtitle");
     footer.set_xalign(0.0);
     footer.set_margin_start(8);
@@ -92,15 +92,15 @@ fn page(title: &str, subtitle: &str) -> gtk::Box {
 
 fn views() -> [(&'static str, &'static str, &'static str); 9] {
     [
-        ("dashboard", "Dashboard", "SYSTEM HEALTH • PROCESS LINK • FM26 SAVE FILES"),
-        ("players", "Players", "INDIVIDUAL SCOUT & ATTRIBUTE EDITOR (1-20)"),
-        ("bulk", "Bulk Edit", "FILTER • FORMULA • MANDATORY DIFF • ATOMIC UNDO"),
-        ("clubs", "Clubs", "FINANCES • FACILITIES • STADIUM • KITS • SQUAD FIX"),
-        ("staff", "Staff", "COACHES • SCOUTS • MASS TRANSFER (KEEP ROLES)"),
-        ("autopick", "Scout Drafts", "LEAGUE-WIDE BALANCED PER-CLUB SQUAD DRAFTER"),
-        ("templates", "Templates", "PRESET LIBRARY • PREVIEW APPLY • CAPTURE ENTITY"),
-        ("journal", "Journal", "UNDO/REDO • CHECKPOINTS • FREEZES • CSV/JSON"),
-        ("profile", "Scanner", "PE64 INSPECTOR • PROFILES • WITNESSES • AOB"),
+        ("dashboard", "Dashboard", "Process link, save files, and status"),
+        ("players", "Players", "Search and edit player attributes"),
+        ("bulk", "Bulk Edit", "Apply formulas with preview and undo"),
+        ("clubs", "Clubs", "Finances, facilities, kits, and squad"),
+        ("staff", "Staff", "Coaches, scouts, and transfers"),
+        ("autopick", "Scout Drafts", "Draft balanced players from any league"),
+        ("templates", "Templates", "Saved lists and reusable presets"),
+        ("journal", "Journal", "History, checkpoints, freezes, exports"),
+        ("profile", "Scanner", "PE64 inspector and memory profiles"),
     ]
 }
 

@@ -10,12 +10,12 @@ use std::rc::Rc;
 pub fn build(page: &gtk::Box, state: &AppState) {
     // Action toolbar
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let undo_btn = gtk::Button::with_label("↶ [UNDO]");
-    let redo_btn = gtk::Button::with_label("↷ [REDO]");
+    let undo_btn = gtk::Button::with_label("Undo");
+    let redo_btn = gtk::Button::with_label("Redo");
     let cp_entry = gtk::Entry::new();
-    cp_entry.set_placeholder_text(Some("Checkpoint name (e.g. before-boost)"));
+    cp_entry.set_placeholder_text(Some("Checkpoint name…"));
     cp_entry.set_hexpand(true);
-    let cp_btn = gtk::Button::with_label("[SAVE CHECKPOINT]");
+    let cp_btn = gtk::Button::with_label("Save Checkpoint");
     cp_btn.add_css_class("retro-gold");
     controls.append(&undo_btn);
     controls.append(&redo_btn);
@@ -25,10 +25,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     // Export row
     let export_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let exp_players_csv = gtk::Button::with_label("[EXPORT PLAYERS CSV]");
-    let exp_clubs_csv = gtk::Button::with_label("[EXPORT CLUBS CSV]");
-    let exp_players_json = gtk::Button::with_label("[EXPORT PLAYERS JSON]");
-    let exp_journal_btn = gtk::Button::with_label("[EXPORT JOURNAL JSONL]");
+    let exp_players_csv = gtk::Button::with_label("Players CSV");
+    let exp_clubs_csv = gtk::Button::with_label("Clubs CSV");
+    let exp_players_json = gtk::Button::with_label("Players JSON");
+    let exp_journal_btn = gtk::Button::with_label("Journal JSONL");
     exp_players_csv.add_css_class("retro-accent");
     export_row.append(&exp_players_csv);
     export_row.append(&exp_clubs_csv);
@@ -140,7 +140,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     lbl.add_css_class("retro-mono");
                     lbl.set_hexpand(true);
                     lbl.set_xalign(0.0);
-                    let rb_btn = gtk::Button::with_label("[ROLLBACK]");
+                    let rb_btn = gtk::Button::with_label("Rollback");
                     rb_btn.add_css_class("retro-danger");
                     let st_rb = state.clone();
                     let status_rb = status_lbl.clone();
@@ -157,7 +157,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                         for b in &batches {
                             let tx = crate::views::journal_transaction(b, false);
                             if let Err(err) = st_rb.backend().apply_batch(&tx) {
-                                status_rb.set_text(&format!("[ERR] Rollback halted: {err}"));
+                                status_rb.set_text(&format!("Rollback halted: {err}"));
                                 return;
                             }
                             undone += b.changes.len();
@@ -185,7 +185,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             }
             let rules = state.freezes.borrow().rules.clone();
             if rules.is_empty() {
-                let empty = gtk::Label::new(Some("No active freeze rules. Click ❄ next to any player attribute to lock it."));
+                let empty = gtk::Label::new(Some("No active freeze rules. Click Lock next to any attribute to freeze it."));
                 empty.add_css_class("retro-dim");
                 empty.set_margin_top(16);
                 freeze_list.append(&empty);
@@ -196,7 +196,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     row.set_margin_bottom(4);
                     row.set_margin_start(6);
                     row.set_margin_end(6);
-                    row.append(&chip("❄ LOCKED", "chip-loan"));
+                    row.append(&chip("LOCKED", "chip-loan"));
                     let lbl = gtk::Label::new(Some(&format!(
                         "Entity #{}  •  {} = {}",
                         rule.entity_id.0,
@@ -206,7 +206,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     lbl.add_css_class("retro-mono");
                     lbl.set_hexpand(true);
                     lbl.set_xalign(0.0);
-                    let unfreeze = gtk::Button::with_label("[UNFREEZE]");
+                    let unfreeze = gtk::Button::with_label("Unfreeze");
                     let st_u = state.clone();
                     let rid = rule.entity_id;
                     let rfield = rule.field.clone();
@@ -232,14 +232,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let s_u = status.clone();
     undo_btn.connect_clicked(move |_| match st_u.apply_history(false) {
         Ok(m) => s_u.set_text(&m),
-        Err(e) => s_u.set_text(&format!("[ERR] {e}")),
+        Err(e) => s_u.set_text(&format!("{e}")),
     });
 
     let st_r = state.clone();
     let s_r = status.clone();
     redo_btn.connect_clicked(move |_| match st_r.apply_history(true) {
         Ok(m) => s_r.set_text(&m),
-        Err(e) => s_r.set_text(&format!("[ERR] {e}")),
+        Err(e) => s_r.set_text(&format!("{e}")),
     });
 
     let st_cp = state.clone();
@@ -248,7 +248,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     cp_btn.connect_clicked(move |_| {
         let name = e_cp.text().trim().to_owned();
         if name.is_empty() {
-            s_cp.set_text("[ERR] Enter a checkpoint name first.");
+            s_cp.set_text("Enter a checkpoint name first.");
             return;
         }
         st_cp.journal.borrow_mut().checkpoint(name.clone());
@@ -274,7 +274,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             export::export_json(&path, &v).map_err(|e| fmeditor_core::BackendError::Other(e.to_string()))
         }) {
             Ok(()) => s_ej.set_text(&format!("[EXPORTED] JSON saved to {}", path.display())),
-            Err(e) => s_ej.set_text(&format!("[ERR] {e}")),
+            Err(e) => s_ej.set_text(&format!("{e}")),
         }
     });
 
@@ -287,7 +287,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             .and_then(|f| export::export_journal_jsonl(f, st_jl.journal.borrow().batches()));
         match res {
             Ok(()) => s_jl.set_text(&format!("[EXPORTED] Journal saved to {}", path.display())),
-            Err(e) => s_jl.set_text(&format!("[ERR] {e}")),
+            Err(e) => s_jl.set_text(&format!("{e}")),
         }
     });
 
@@ -309,7 +309,7 @@ fn wire_export_csv(
             export::export_csv(&path, &v).map_err(|e| fmeditor_core::BackendError::Other(e.to_string()))
         }) {
             Ok(()) => s_lbl.set_text(&format!("[EXPORTED] CSV saved to {}", path.display())),
-            Err(e) => s_lbl.set_text(&format!("[ERR] {e}")),
+            Err(e) => s_lbl.set_text(&format!("{e}")),
         }
     });
 }

@@ -25,7 +25,7 @@ const STAFF_ATTRS: &[&str] = &[
 
 pub fn build(page: &gtk::Box, state: &AppState) {
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search staff name (e.g. Guardiola, Flick, Maldini)…"));
+    search.set_placeholder_text(Some("Search staff…"));
     page.append(&search);
 
     let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
@@ -45,7 +45,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let detail_scroll = gtk::ScrolledWindow::builder().vexpand(true).build();
     let detail_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
     detail_box.set_margin_start(14);
-    let placeholder = gtk::Label::new(Some("← Select a staff member to edit attributes or contract."));
+    let placeholder = gtk::Label::new(Some("Select a staff member to edit."));
     placeholder.add_css_class("retro-dim");
     placeholder.set_margin_top(40);
     detail_box.append(&placeholder);
@@ -73,7 +73,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     }
     let arrow = gtk::Label::new(Some("→"));
     arrow.add_css_class("retro-section");
-    let transfer_btn = gtk::Button::with_label("[TRANSFER STAFF]");
+    let transfer_btn = gtk::Button::with_label("Transfer Staff");
     transfer_btn.add_css_class("retro-gold");
     transfer_panel.append(&source_combo);
     transfer_panel.append(&arrow);
@@ -103,9 +103,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             tx.insert(entity.id, ([(path.clone(), old)].into(), [(path.clone(), FieldValue::I32(target_id))].into()));
         }
         if tx.is_empty() {
-            st_tx.status_label.set_text("[INFO] No staff needed transfer.");
+            st_tx.status_label.set_text("No staff needed transfer.");
         } else if let Err(err) = st_tx.commit_batch(format!("Mass staff transfer → club #{target_id}"), &tx) {
-            st_tx.status_label.set_text(&format!("[ERR] {err}"));
+            st_tx.status_label.set_text(&format!("Error: {err}"));
         }
     });
 

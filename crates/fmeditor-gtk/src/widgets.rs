@@ -153,7 +153,7 @@ pub fn show_diff_dialog(
 
     let banner = gtk::Box::new(gtk::Orientation::Vertical, 4);
     banner.add_css_class("retro-banner");
-    let head = gtk::Label::new(Some(&format!("[DIFF PREVIEW] {title}")));
+    let head = gtk::Label::new(Some(&format!("Preview Changes — {title}")));
     head.add_css_class("retro-section");
     head.set_xalign(0.0);
     let summary = gtk::Label::new(Some(&format!(
@@ -234,8 +234,8 @@ pub fn show_diff_dialog(
 
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     buttons.set_halign(gtk::Align::End);
-    let cancel = gtk::Button::with_label("[CANCEL]");
-    let confirm = gtk::Button::with_label(&format!("[COMMIT {changed} CHANGE(S)]"));
+    let cancel = gtk::Button::with_label("Cancel");
+    let confirm = gtk::Button::with_label(&format!("Apply {changed} Change(s)"));
     confirm.add_css_class("retro-accent");
     confirm.set_sensitive(changed > 0);
     buttons.append(&cancel);

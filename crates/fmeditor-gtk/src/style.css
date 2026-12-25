@@ -185,8 +185,19 @@ stacksidebar row:selected {
 .retro-panel {
     background-color: @surface;
     border: 1px solid @border;
-    border-radius: 7px;
-    padding: 12px;
+    border-radius: 8px;
+    padding: 12px 14px;
+}
+
+expander title {
+    border-radius: 6px;
+    color: @text;
+    font-weight: 600;
+    padding: 4px 6px;
+}
+
+expander title:hover {
+    background-color: @surface-raised;
 }
 
 .retro-stat {
@@ -242,9 +253,9 @@ button {
     color: @text;
     font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
     font-size: 12px;
-    font-weight: 650;
-    letter-spacing: 0.1px;
+    font-weight: 600;
     padding: 6px 11px;
+    transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 button:hover {

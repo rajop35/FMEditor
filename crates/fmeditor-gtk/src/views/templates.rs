@@ -31,7 +31,7 @@ fn persist_store(state: &AppState) -> Option<String> {
     if let Err(error) = state.save_target_lists() {
         return Some(format!("could not save target lists: {error}"));
     }
-    state.notify_lists_changed("[SAVED] Target lists updated.");
+    state.notify_lists_changed("Target lists updated.");
     None
 }
 
@@ -55,7 +55,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     list_combo.set_hexpand(true);
 
     let new_name_entry = gtk::Entry::new();
-    new_name_entry.set_placeholder_text(Some("New list name (e.g. Spain Giants)"));
+    new_name_entry.set_placeholder_text(Some("New list name…"));
     new_name_entry.set_hexpand(true);
 
     let new_kind_combo = gtk::ComboBoxText::new();
@@ -64,14 +64,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     }
     new_kind_combo.set_active_id(Some("club"));
 
-    let create_list_btn = gtk::Button::with_label("[+ NEW LIST]");
+    let create_list_btn = gtk::Button::with_label("New List");
     create_list_btn.add_css_class("retro-accent");
 
-    let add_members_btn = gtk::Button::with_label("[+ ADD ITEMS]");
+    let add_members_btn = gtk::Button::with_label("Add Items");
     add_members_btn.add_css_class("retro-gold");
 
-    let clear_list_btn = gtk::Button::with_label("[CLEAR ITEMS]");
-    let delete_list_btn = gtk::Button::with_label("[DELETE LIST]");
+    let clear_list_btn = gtk::Button::with_label("Clear");
+    let delete_list_btn = gtk::Button::with_label("Delete List");
     delete_list_btn.add_css_class("retro-danger");
 
     list_bar.append(&list_combo);
@@ -110,14 +110,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let filter_entry = gtk::Entry::new();
     filter_entry.set_hexpand(true);
     filter_entry.set_placeholder_text(Some(
-        "Fallback comma filter (e.g. barcelona, atletico) when no list is active…",
+        "Filter by name (comma-separated)…",
     ));
     let selected_badge = gtk::Label::new(Some("FILTER MODE"));
     selected_badge.add_css_class("chip");
     selected_badge.add_css_class("attr-mid");
-    let use_filter_btn = gtk::Button::with_label("[FILTER MODE]");
-    let capture_btn = gtk::Button::with_label("[CAPTURE #1]");
-    let reload_btn = gtk::Button::with_label("[RELOAD]");
+    let use_filter_btn = gtk::Button::with_label("Filter Mode");
+    let capture_btn = gtk::Button::with_label("Capture");
+    let reload_btn = gtk::Button::with_label("Reload");
     controls.append(&filter_entry);
     controls.append(&selected_badge);
     controls.append(&use_filter_btn);
@@ -263,8 +263,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 .unwrap_or_default();
             if entries.is_empty() {
                 members_expander.set_expanded(false);
-                members_expander.set_label(Some(&format!("List '{active}': 0 items — click [+ ADD ITEMS]")));
-                let lbl = gtk::Label::new(Some("This list is empty — click [+ ADD ITEMS] to add clubs/players/staff."));
+                members_expander.set_label(Some(&format!("List '{active}': 0 items")));
+                let lbl = gtk::Label::new(Some("Empty list — click Add Items to populate."));
                 lbl.add_css_class("retro-dim");
                 members_wrap.insert(&lbl, -1);
                 return;
@@ -296,7 +296,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                         list.remove_by_name(&entry_name);
                     }
                     if let Some(error) = persist_store(&state_rm) {
-                        st_rm.set_text(&format!("[ERR] {error}"));
+                        st_rm.set_text(&format!("{error}"));
                     }
                     st_rm.set_text(&format!("Removed '{entry_name}' from '{active_rm}'."));
                     ub_rm();
@@ -345,7 +345,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 *active_cb.borrow_mut() = Some(id.to_owned());
                 store_cb.borrow_mut().set_last_used(id.to_owned());
                 if let Some(error) = persist_store(&state_cb) {
-                    state_cb.status_label.set_text(&format!("[ERR] {error}"));
+                    state_cb.status_label.set_text(&format!("{error}"));
                 }
             }
         }
@@ -366,7 +366,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     create_list_btn.connect_clicked(move |_| {
         let name = entry_new.text().trim().to_owned();
         if name.is_empty() {
-            status_new.set_text("[ERR] Enter a list name first.");
+            status_new.set_text("Enter a list name first.");
             return;
         }
         let kind = match kind_new.active_id().as_deref() {
@@ -375,7 +375,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             _ => EntityKind::Club,
         };
         if store_new.borrow().get(&name).is_some() {
-            status_new.set_text(&format!("[ERR] A list named '{name}' already exists."));
+            status_new.set_text(&format!("A list named '{name}' already exists."));
             return;
         }
         store_new.borrow_mut().lists.push(TargetList::with_kind(name.clone(), kind));
@@ -387,7 +387,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         rm_new();
         status_new.set_text(&match warn {
             Some(w) => format!("Created list '{name}' ({w})"),
-            None => format!("[SAVED] Created list '{name}' — click [+ ADD ITEMS] to populate it."),
+            None => format!("Created list '{name}' — click Add Items to populate it."),
         });
     });
 
@@ -431,7 +431,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             list.clear_entries();
         }
         if let Some(error) = persist_store(&state_clr) {
-            status_clr.set_text(&format!("[ERR] {error}"));
+            status_clr.set_text(&format!("{error}"));
         }
         rc_clr();
         ub_clr();
@@ -451,12 +451,12 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let Some(name) = active_del.borrow_mut().take() else { return };
         store_del.borrow_mut().delete(&name);
         if let Some(error) = persist_store(&state_del) {
-            status_del.set_text(&format!("[ERR] {error}"));
+            status_del.set_text(&format!("{error}"));
         }
         rc_del();
         ub_del();
         rm_del();
-        status_del.set_text(&format!("[DELETED] Removed saved list '{name}'."));
+        status_del.set_text(&format!("Removed saved list '{name}'."));
     });
 
     // Switch back to Filter Mode button
@@ -537,18 +537,18 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                             match added {
                                 Some(Ok(true)) => {
                                     if let Some(error) = persist_store(&state_cb) {
-                                        status_cb.set_text(&format!("[ERR] {error}"));
+                                        status_cb.set_text(&format!("{error}"));
                                         return;
                                     }
                                 }
                                 Some(Ok(false)) => {
                                     status_cb.set_text(&format!(
-                                        "[INFO] '{picked_name}' is already in '{list_name}'."
+                                        "'{picked_name}' is already in '{list_name}'."
                                     ));
                                     return;
                                 }
                                 Some(Err(error)) => {
-                                    status_cb.set_text(&format!("[ERR] {error}"));
+                                    status_cb.set_text(&format!("{error}"));
                                     return;
                                 }
                                 None => return,
@@ -556,7 +556,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                             rc_cb();
                             ub_cb();
                             rm_cb();
-                            status_cb.set_text(&format!("[ADDED] '{picked_name}' added to list '{list_name}'."));
+                            status_cb.set_text(&format!("'{picked_name}' added to list '{list_name}'."));
                             return;
                         }
                     }
@@ -658,10 +658,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let tpl = capture_template_from_entity(first, &fields, format!("Captured {}", first.name));
         match save_user_template(&tpl) {
             Ok(path) => {
-                status_cap.set_text(&format!("[SAVED] Template captured to {}", path.display()));
+                status_cap.set_text(&format!("Template captured to {}", path.display()));
                 render_cap();
             }
-            Err(err) => status_cap.set_text(&format!("[ERR] Could not save template: {err}")),
+            Err(err) => status_cap.set_text(&format!("Could not save template: {err}")),
         }
     });
 }
@@ -695,7 +695,7 @@ fn show_add_items_picker(
     root.set_margin_end(14);
 
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search (accent-insensitive, e.g. barcelona, atletico, yamal)…"));
+    search.set_placeholder_text(Some("Search…"));
     root.append(&search);
 
     let kind_combo = gtk::ComboBoxText::new();
@@ -720,7 +720,7 @@ fn show_add_items_picker(
         match state.backend().list_entities(entity_kind) {
             Ok(mut entities) => all_entities.append(&mut entities),
             Err(err) => {
-                status_out.set_text(&format!("[ERR] Could not load entities for the target-list picker: {err}"));
+                status_out.set_text(&format!("Could not load entities for the target-list picker: {err}"));
                 return;
             }
         }
@@ -853,8 +853,8 @@ fn show_add_items_picker(
 
     let btns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     btns.set_halign(gtk::Align::End);
-    let cancel = gtk::Button::with_label("[CANCEL]");
-    let add_btn = gtk::Button::with_label("[ADD TO LIST]");
+    let cancel = gtk::Button::with_label("Cancel");
+    let add_btn = gtk::Button::with_label("Add to List");
     add_btn.add_css_class("retro-accent");
     btns.append(&cancel);
     btns.append(&add_btn);
@@ -870,7 +870,7 @@ fn show_add_items_picker(
         let mut added = 0usize;
         let mut updated_store = store.borrow().clone();
         let Some(list) = updated_store.get_mut(&list_name) else {
-            status_out.set_text("[ERR] Selected target list no longer exists.");
+            status_out.set_text("Selected target list no longer exists.");
             return;
         };
         for entity in entities.iter().filter(|e| chosen.contains(&e.id)) {
@@ -878,19 +878,19 @@ fn show_add_items_picker(
                 Ok(true) => added += 1,
                 Ok(false) => {}
                 Err(err) => {
-                    status_out.set_text(&format!("[ERR] {err}"));
+                    status_out.set_text(&format!("{err}"));
                     return;
                 }
             }
         }
         if added == 0 {
-            status_out.set_text(&format!("[INFO] No new items were added to '{list_name}'."));
+            status_out.set_text(&format!("No new items were added to '{list_name}'."));
             d_ok.close();
             return;
         }
-        let message = format!("[SAVED] Added {added} item(s) to '{list_name}'.");
+        let message = format!("Added {added} item(s) to '{list_name}'.");
         if let Err(error) = state_add.commit_target_lists(updated_store, &message) {
-            status_out.set_text(&format!("[ERR] Could not save target lists: {error}"));
+            status_out.set_text(&format!("Could not save target lists: {error}"));
             return;
         }
         render_combo();
@@ -925,9 +925,9 @@ fn template_card(
         .as_deref()
         .and_then(|name| store.borrow().get(name).map(|l| (l.name.clone(), l.kind, l.entries.is_empty())));
     let (allowed, lock_label) = match active_lock {
-        None => (true, "[PREVIEW & APPLY]".to_owned()),
+        None => (true, "Apply".to_owned()),
         Some((_, _, true)) => (false, "[LIST IS EMPTY]".to_owned()),
-        Some((_, Some(k), false)) if k == tpl.kind => (true, "[PREVIEW & APPLY]".to_owned()),
+        Some((_, Some(k), false)) if k == tpl.kind => (true, "Apply".to_owned()),
         Some((_, Some(k), false)) => (false, format!("[{:?} LIST ONLY]", k).to_uppercase()),
         Some((_, None, false)) => (false, "[TYPE MISMATCH]".to_owned()),
     };
@@ -952,7 +952,7 @@ fn template_card(
     ));
 
     if let Some(path_to_delete) = user_path {
-        let del_btn = gtk::Button::with_label("[DELETE]");
+        let del_btn = gtk::Button::with_label("Delete");
         del_btn.add_css_class("retro-danger");
         let st_del = status.clone();
         let tpl_del_name = tpl.name.clone();
@@ -960,12 +960,12 @@ fn template_card(
         del_btn.connect_clicked(move |_| {
             match std::fs::remove_file(&path_to_delete) {
                 Ok(()) => {
-                    st_del.set_text(&format!("[DELETED] Removed user template '{tpl_del_name}'."));
+                    st_del.set_text(&format!("Removed user template '{tpl_del_name}'."));
                     if let Some(rt) = rt_del.borrow().as_ref() {
                         rt();
                     }
                 }
-                Err(err) => st_del.set_text(&format!("[ERR] Could not delete template: {err}")),
+                Err(err) => st_del.set_text(&format!("Could not delete template: {err}")),
             }
         });
         top.append(&del_btn);
@@ -973,7 +973,7 @@ fn template_card(
 
     let is_person = matches!(tpl.kind, EntityKind::Player | EntityKind::Staff);
     if is_person {
-        top.append(&chip("❄ AUTO-FREEZE", "chip-loan"));
+        top.append(&chip("Auto-Freeze", "chip-loan"));
     }
 
     let apply_btn = gtk::Button::with_label(&lock_label);
@@ -1029,7 +1029,7 @@ fn template_card(
         let all = match state.backend().list_entities(tpl.kind) {
             Ok(all) => all,
             Err(err) => {
-                status.set_text(&format!("[ERR] {err}"));
+                status.set_text(&format!("{err}"));
                 return;
             }
         };
@@ -1040,7 +1040,7 @@ fn template_card(
             if let Some(list) = store_ref.get(&list_name) {
                 if !list.entries.is_empty() && list.kind != Some(tpl.kind) {
                     status.set_text(&format!(
-                        "[ERR] Active list '{list_name}' is {:?}, but '{}' targets {:?}. Select a matching list or switch to [FILTER MODE].",
+                        "Active list '{list_name}' is {:?}, but '{}' targets {:?}. Select a matching list or switch to [FILTER MODE].",
                         list.kind, tpl.name, tpl.kind
                     ));
                     return;
@@ -1057,7 +1057,7 @@ fn template_card(
         };
 
         if entities.is_empty() {
-            status.set_text(&format!("[INFO] No entities matched {source_desc}."));
+            status.set_text(&format!("No entities matched {source_desc}."));
             return;
         }
 
@@ -1111,7 +1111,7 @@ fn template_card(
                         ));
                     }
                 }
-                Err(err) => status_ok.set_text(&format!("[REJECTED] {err}")),
+                Err(err) => status_ok.set_text(&format!("{err}")),
             }),
         );
     });

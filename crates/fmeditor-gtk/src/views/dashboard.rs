@@ -117,12 +117,12 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     proc_panel.add_css_class("retro-panel");
     proc_panel.append(&section_label("Live FM26 Wine / Proton Connection"));
     let scan_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let scan_btn = gtk::Button::with_label("[SCAN /PROC]");
-    let attach_ro_btn = gtk::Button::with_label("[ATTACH LIVE R/O]");
+    let scan_btn = gtk::Button::with_label("Scan Process");
+    let attach_ro_btn = gtk::Button::with_label("Attach Read-Only");
     attach_ro_btn.add_css_class("retro-gold");
-    let attach_rw_btn = gtk::Button::with_label("[ATTACH LIVE R/W]");
+    let attach_rw_btn = gtk::Button::with_label("Attach Read-Write");
     attach_rw_btn.add_css_class("retro-accent");
-    let demo_btn = gtk::Button::with_label("[DEMO MODE]");
+    let demo_btn = gtk::Button::with_label("Demo Mode");
     let proc_hint = gtk::Label::new(Some("Loads real players/clubs/staff from running FM26"));
     proc_hint.add_css_class("retro-dim");
     scan_row.append(&scan_btn);
@@ -153,7 +153,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             match rx.recv().await {
                 Ok(candidates) if candidates.is_empty() => {
                     *st_ui.detected_pid.borrow_mut() = None;
-                    st_ui.notify_kind(crate::ChangeKind::Status, "[SCAN] No running fm.exe process found — staying in DEMO mode.");
+                    st_ui.notify_kind(crate::ChangeKind::Status, "No running fm.exe process found — staying in Demo mode.");
                     output.set_text(
                         "No running fm.exe process detected.\n\
                          Launch FM26 via Steam/Proton, Heroic, Lutris, or Bottles, then scan again.",
@@ -227,8 +227,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let save_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let custom_dir = gtk::Entry::new();
     custom_dir.set_hexpand(true);
-    custom_dir.set_placeholder_text(Some("Optional custom folder containing .fm saves"));
-    let find_saves_btn = gtk::Button::with_label("[SCAN .FM SAVES]");
+    custom_dir.set_placeholder_text(Some("Custom save folder (optional)"));
+    let find_saves_btn = gtk::Button::with_label("Scan Saves");
     find_saves_btn.add_css_class("retro-gold");
     save_controls.append(&custom_dir);
     save_controls.append(&find_saves_btn);
@@ -333,7 +333,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let st_demo = state.clone();
     demo_btn.connect_clicked(move |_| {
         *st_demo.detected_pid.borrow_mut() = None;
-        st_demo.set_backend(Arc::new(MockFm26Backend::new()), "[DEMO] Switched back to deterministic demo database.");
+        st_demo.set_backend(Arc::new(MockFm26Backend::new()), "Switched to demo database.");
         proc_out_demo.set_text("Demo database restored (180 players, 12 clubs, 45 staff).");
     });
 
@@ -342,7 +342,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         .chain(state.backend().diagnostics())
         .collect();
     if all_diags.is_empty() {
-        let ok = gtk::Label::new(Some("✓ All Linux environment checks passed (ptrace_scope = 0)."));
+        let ok = gtk::Label::new(Some("All Linux environment checks passed (ptrace_scope = 0)."));
         ok.add_css_class("diff-changed");
         ok.set_xalign(0.0);
         diag_panel.append(&ok);
@@ -397,7 +397,7 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
 
     let save_for_link = Rc::new(save.clone());
     let is_linked = *state.active_save_fingerprint.borrow() == save.fingerprint;
-    let link_btn = gtk::Button::with_label(if is_linked { "[LINKED ✓]" } else { "[LINK]" });
+    let link_btn = gtk::Button::with_label(if is_linked { "Linked" } else { "Link" });
     if is_linked {
         link_btn.add_css_class("retro-accent");
         row.append(&chip("ACTIVE SAVE", "chip-ok"));
@@ -419,7 +419,7 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
                 };
             }
         }
-        link_btn_cb.set_label("[LINKED ✓]");
+        link_btn_cb.set_label("Linked");
         link_btn_cb.add_css_class("retro-accent");
         status_link.set_text(&format!(
             "Linked freeze/backup profile to '{}' ({fp}). Note: live entity data still requires a verified game_plugin.dll profile.",
@@ -428,7 +428,7 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
         st_link.notify_kind(crate::ChangeKind::Status, &format!("[SAVE LINKED] {} ({fp})", save_for_link.name));
     });
 
-    let backup_btn = gtk::Button::with_label("[BACKUP]");
+    let backup_btn = gtk::Button::with_label("Backup");
     backup_btn.add_css_class("retro-accent");
     let save_for_bak = save;
     let status_bak = status_ui;
@@ -436,11 +436,11 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
     backup_btn.connect_clicked(move |_| {
         match fmeditor_linux::saves::backup_save(&save_for_bak) {
             Ok(dest) => {
-                let msg = format!("[BACKUP OK] Saved copy to {}", dest.display());
+                let msg = format!("Backup saved to {}", dest.display());
                 status_bak.set_text(&msg);
                 st_bak.status_label.set_text(&msg);
             }
-            Err(err) => status_bak.set_text(&format!("[BACKUP ERR] {err}")),
+            Err(err) => status_bak.set_text(&format!("Backup failed: {err}")),
         }
     });
 
@@ -499,8 +499,8 @@ fn attach_live_fm26(state: &AppState, output: &gtk::Label, read_write: bool) {
                 out_ui.set_text(&msg);
                 st_ui.set_backend(backend, &format!("[{mode_txt}] Connected to FM26 PID {pid} — real data loaded across all tabs!"));
             }
-            Ok(Err(err)) => out_ui.set_text(&format!("[ATTACH ERR] {err}")),
-            Err(err) => out_ui.set_text(&format!("[ATTACH ERR] worker stopped: {err}")),
+            Ok(Err(err)) => out_ui.set_text(&format!("Attach failed: {err}")),
+            Err(err) => out_ui.set_text(&format!("Attach failed: worker stopped ({err})")),
         }
     });
 }

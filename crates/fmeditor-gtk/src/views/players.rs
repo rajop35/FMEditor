@@ -102,7 +102,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let search = gtk::SearchEntry::new();
     search.set_hexpand(true);
-    search.set_placeholder_text(Some("Search player name, nationality, or club…"));
+    search.set_placeholder_text(Some("Search players…"));
     let quick_filter = gtk::ComboBoxText::new();
     for (id, label) in [
         ("all", "ALL PLAYERS"),
@@ -137,10 +137,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     club_combo.set_hexpand(true);
 
     let club_search = gtk::SearchEntry::new();
-    club_search.set_placeholder_text(Some("Search club by name…"));
+    club_search.set_placeholder_text(Some("Filter club…"));
     club_search.set_width_chars(22);
 
-    let add_shown_btn = gtk::Button::with_label("[⚡ ADD SHOWN TO LIST]");
+    let add_shown_btn = gtk::Button::with_label("Add Shown");
     add_shown_btn.add_css_class("retro-gold");
     add_shown_btn.set_tooltip_text(Some("Add all currently listed players to your last-used Saved Target List"));
 
@@ -186,7 +186,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let detail_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
     detail_box.set_margin_start(6);
     detail_box.set_margin_end(6);
-    let placeholder = gtk::Label::new(Some("← Select a player from the squad roster to inspect & edit."));
+    let placeholder = gtk::Label::new(Some("Select a player to inspect and edit."));
     placeholder.add_css_class("retro-dim");
     placeholder.set_margin_top(40);
     detail_box.append(&placeholder);
@@ -632,25 +632,25 @@ fn populate_player_detail(container: &gtk::Box, player: &Entity, state: &AppStat
 
     // One-click quick fix strip
     let quick_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    quick_row.append(&quick_btn("[HEAL]", "retro-accent", state, player, "Heal player", vec![
+    quick_row.append(&quick_btn("Heal", "retro-accent", state, player, "Heal player", vec![
         ("status.injured", FieldValue::Bool(false)),
         ("injury.days_remaining", FieldValue::U8(0)),
     ]));
-    quick_row.append(&quick_btn("[CLEAR BAN]", "retro-gold", state, player, "Clear ban", vec![
+    quick_row.append(&quick_btn("Clear Ban", "retro-gold", state, player, "Clear ban", vec![
         ("status.banned", FieldValue::Bool(false)),
         ("ban.matches_remaining", FieldValue::U8(0)),
     ]));
     let max_morale = if state.backend().mode() == BackendMode::Demo { 100 } else { 20 };
-    quick_row.append(&quick_btn("[MAX MORALE]", "retro-accent", state, player, "Max morale", vec![
+    quick_row.append(&quick_btn("Max Morale", "retro-accent", state, player, "Max morale", vec![
         ("condition.morale", FieldValue::U8(max_morale)),
         ("status.unhappy", FieldValue::Bool(false)),
     ]));
-    quick_row.append(&quick_btn("[MAX FIT]", "retro-accent", state, player, "Max fitness & sharpness", vec![
+    quick_row.append(&quick_btn("Max Fitness", "retro-accent", state, player, "Max fitness & sharpness", vec![
         ("condition.fitness", FieldValue::U8(100)),
         ("condition.sharpness", FieldValue::U8(100)),
     ]));
     let ext_years = ((years + 1.0).min(99.0)) as u8;
-    quick_row.append(&quick_btn("[+1YR CONTRACT]", "", state, player, "Extend contract +1yr", vec![
+    quick_row.append(&quick_btn("+1 Yr Contract", "", state, player, "Extend contract +1yr", vec![
         ("contract.years_remaining", FieldValue::U8(ext_years)),
     ]));
     container.append(&quick_row);
@@ -735,7 +735,7 @@ fn build_identity_panel(player: &Entity, state: &AppState) -> gtk::Box {
             ),
         );
         if let Err(err) = st_age.commit_batch("Edit Age & adapt DOB", &tx) {
-            st_age.status_label.set_text(&format!("[ERR] {err}"));
+            st_age.status_label.set_text(&format!("{err}"));
         }
     });
     let dob_lbl = gtk::Label::new(Some(&format!("(DOB: Day {dob_day:.0}/{dob_year:.0})")));
@@ -767,7 +767,7 @@ fn build_identity_panel(player: &Entity, state: &AppState) -> gtk::Box {
             ),
         );
         if let Err(err) = st_h.commit_batch("Edit Height", &tx) {
-            st_h.status_label.set_text(&format!("[ERR] {err}"));
+            st_h.status_label.set_text(&format!("{err}"));
         }
     });
     row1.append(&h_spin);
@@ -783,9 +783,9 @@ fn build_identity_panel(player: &Entity, state: &AppState) -> gtk::Box {
     let already_never = (cur_mask & BIT_PLAY_LONG) != 0
         && state.freezes.borrow().is_frozen(player.id, &FieldPath::from("age"));
     let nr_btn = gtk::Button::with_label(if already_never {
-        "[★ NEVER RETIRE: ON]"
+        "Never Retire: On"
     } else {
-        "[★ NEVER RETIRE]"
+        "Never Retire"
     });
     nr_btn.add_css_class(if already_never { "retro-freeze-on" } else { "retro-gold" });
     nr_btn.set_tooltip_text(Some(
@@ -825,7 +825,7 @@ fn build_identity_panel(player: &Entity, state: &AppState) -> gtk::Box {
         }
         let _ = st_nr.persist_freezes_safe();
         st_nr.notify_entity_updated(pid_nr, &format!(
-            "[NEVER RETIRE] Locked Age/DOB & set career longevity trait on #{}.",
+            "Never Retire locked Age/DOB & longevity trait on #{}.",
             pid_nr.0
         ));
     });
@@ -972,13 +972,13 @@ fn build_editable_attr_row(player: &Entity, path_str: &str, state: &AppState, co
             ),
         );
         if let Err(err) = st_set.commit_batch(format!("Edit {}", pretty_field(&p_path.0)), &tx) {
-            st_set.status_label.set_text(&format!("[ERR] {err}"));
+            st_set.status_label.set_text(&format!("{err}"));
         }
     });
     row.append(&set_btn);
 
     let is_frozen = state.freezes.borrow().is_frozen(player.id, &path);
-    let freeze_btn = gtk::ToggleButton::with_label("❄");
+    let freeze_btn = gtk::ToggleButton::with_label("Lock");
     freeze_btn.set_tooltip_text(Some("Freeze this field against drift"));
     freeze_btn.set_active(is_frozen);
     if is_frozen {
@@ -1049,7 +1049,7 @@ fn quick_btn(
         let mut tx = BTreeMap::new();
         tx.insert(pid, (before_map.clone(), after_map.clone()));
         if let Err(err) = st.commit_batch(label_str.clone(), &tx) {
-            st.status_label.set_text(&format!("[ERR] {err}"));
+            st.status_label.set_text(&format!("{err}"));
         }
     });
     btn

@@ -48,7 +48,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     let filter = gtk::Entry::new();
     filter.set_hexpand(true);
-    filter.set_placeholder_text(Some("Optional name substring filter…"));
+    filter.set_placeholder_text(Some("Filter by name…"));
 
     row1.append(&scope);
     row1.append(&preset);
@@ -92,7 +92,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     amount.set_value(2.0);
     amount.set_width_chars(10);
 
-    let preview_btn = gtk::Button::with_label("[PREVIEW & APPLY DIFF]");
+    let preview_btn = gtk::Button::with_label("Preview & Apply");
     preview_btn.add_css_class("retro-accent");
 
     row2.append(&field_combo);
@@ -168,7 +168,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 })
                 .collect(),
             Err(err) => {
-                sum_lbl.set_text(&format!("[ERR] Could not load entities: {err}"));
+                sum_lbl.set_text(&format!("Could not load entities: {err}"));
                 return;
             }
         };
@@ -180,7 +180,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 match sample.and_then(|v| v.with_numeric(val)) {
                     Some(v) => BulkOp::Set(v),
                     None => {
-                        sum_lbl.set_text("[ERR] Selected field is not numeric for Set.");
+                        sum_lbl.set_text("Selected field is not numeric.");
                         return;
                     }
                 }
@@ -225,8 +225,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             &format!("Bulk Edit: {}", field_path.0),
             &preview,
             Rc::new(move || match st_apply.commit_batch(label.clone(), &tx) {
-                Ok(n) => sum_apply.set_text(&format!("[COMMITTED] {n} field change(s) applied as 1 Undo batch.")),
-                Err(err) => sum_apply.set_text(&format!("[REJECTED] {err}")),
+                Ok(n) => sum_apply.set_text(&format!("Applied {n} change(s).")),
+                Err(err) => sum_apply.set_text(&format!("Rejected: {err}")),
             }),
         );
     });

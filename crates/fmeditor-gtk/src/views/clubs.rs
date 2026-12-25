@@ -13,7 +13,7 @@ use std::{cell::RefCell, collections::{BTreeMap, HashMap}, rc::Rc};
 
 pub fn build(page: &gtk::Box, state: &AppState) {
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search club name (e.g. Barcelona, Arsenal, Bayern)…"));
+    search.set_placeholder_text(Some("Search clubs…"));
     page.append(&search);
 
     // Fixed-split layout (no accidental slider drags/overlapping)
@@ -41,7 +41,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let detail_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
     detail_box.set_margin_start(6);
     detail_box.set_margin_end(6);
-    let placeholder = gtk::Label::new(Some("← Select a club to edit finances, facilities, stadium, kits & squad."));
+    let placeholder = gtk::Label::new(Some("Select a club to edit details."));
     placeholder.add_css_class("retro-dim");
     placeholder.set_margin_top(40);
     detail_box.append(&placeholder);
@@ -215,7 +215,7 @@ fn populate_club_detail(container: &gtk::Box, club: &Entity, state: &AppState) {
     fin_box.append(&section_label("One-Click Rich Club Boosts (Atomic Undo • Safe i32 Ceiling)"));
     let boost_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let max_bal_btn = club_finance_btn(
-        "[MAX BALANCE (2B)]",
+        "Max Balance",
         "retro-gold",
         state,
         club,
@@ -224,7 +224,7 @@ fn populate_club_detail(container: &gtk::Box, club: &Entity, state: &AppState) {
         false,
     );
     let add_100m_btn = club_finance_btn(
-        "[+100M BALANCE]",
+        "+100M",
         "",
         state,
         club,
@@ -233,7 +233,7 @@ fn populate_club_detail(container: &gtk::Box, club: &Entity, state: &AppState) {
         true,
     );
     let max_all_btn = club_finance_btn(
-        "[MAX ALL FINANCES]",
+        "Max All Finances",
         "retro-accent",
         state,
         club,
@@ -351,19 +351,19 @@ fn populate_club_detail(container: &gtk::Box, club: &Entity, state: &AppState) {
     cnt.set_xalign(0.0);
     sq_box.append(&cnt);
 
-    let heal_all = squad_action_btn("[HEAL ENTIRE SQUAD]", "retro-accent", state, club.id, "Heal squad", |p, before, after| {
+    let heal_all = squad_action_btn("Heal Squad", "retro-accent", state, club.id, "Heal squad", |p, before, after| {
         if p.field("status.injured") == Some(&FieldValue::Bool(true)) {
             set_pair(p, "status.injured", FieldValue::Bool(false), before, after);
             set_pair(p, "injury.days_remaining", FieldValue::U8(0), before, after);
         }
     });
-    let clear_bans = squad_action_btn("[CLEAR ALL SQUAD BANS]", "retro-gold", state, club.id, "Clear squad bans", |p, before, after| {
+    let clear_bans = squad_action_btn("Clear Bans", "retro-gold", state, club.id, "Clear squad bans", |p, before, after| {
         if p.field("status.banned") == Some(&FieldValue::Bool(true)) {
             set_pair(p, "status.banned", FieldValue::Bool(false), before, after);
             set_pair(p, "ban.matches_remaining", FieldValue::U8(0), before, after);
         }
     });
-    let max_morale = squad_action_btn("[MAX SQUAD MORALE / FITNESS / SHARPNESS]", "retro-accent", state, club.id, "Max squad condition", |p, before, after| {
+    let max_morale = squad_action_btn("Max Squad Condition", "retro-accent", state, club.id, "Max squad condition", |p, before, after| {
         set_pair(p, "condition.morale", FieldValue::U8(100), before, after);
         set_pair(p, "condition.fitness", FieldValue::U8(100), before, after);
         set_pair(p, "condition.sharpness", FieldValue::U8(100), before, after);
@@ -469,7 +469,7 @@ fn kit_row(club: &Entity, label_text: &str, path_str: &str, state: &AppState) ->
     r_sp.set_value(f64::from(r0));
     g_sp.set_value(f64::from(g0));
     b_sp.set_value(f64::from(b0));
-    let btn = gtk::Button::with_label("[SAVE RGB]");
+    let btn = gtk::Button::with_label("Save Color");
     btn.add_css_class("retro-gold");
 
     let st = state.clone();
@@ -539,13 +539,13 @@ fn club_finance_btn(
             }
         }
         if after.is_empty() {
-            st.status_label.set_text(&format!("[INFO] {cname}: finance field(s) already at target or unavailable."));
+            st.status_label.set_text(&format!("{cname}: finance fields already at target or unavailable."));
             return;
         }
         let mut tx = BTreeMap::new();
         tx.insert(cid, (before, after));
         if let Err(err) = st.commit_batch(format!("{act}: {cname}"), &tx) {
-            st.status_label.set_text(&format!("[ERR] {err}"));
+            st.status_label.set_text(&format!("Error: {err}"));
         }
     });
     btn
@@ -596,9 +596,9 @@ fn squad_action_btn(
             }
         }
         if tx.is_empty() {
-            st.status_label.set_text(&format!("[INFO] {act}: no squad players needed changes."));
+            st.status_label.set_text(&format!("{act}: no squad players needed changes."));
         } else if let Err(err) = st.commit_batch(format!("{act} (club #{})", club_id.0), &tx) {
-            st.status_label.set_text(&format!("[ERR] {err}"));
+            st.status_label.set_text(&format!("Error: {err}"));
         }
     });
     btn

@@ -12,9 +12,9 @@ pub fn append(container: &gtk::Box, entity: &Entity, state: &AppState) {
     toolbar.add_css_class("attr-row");
 
     for (target, label, css) in [
-        (10.0, "[ALL 10]", "retro-accent"),
-        (15.0, "[ALL 15]", "retro-gold"),
-        (20.0, "[ALL 20]", "retro-accent"),
+        (10.0, "All 10", "retro-accent"),
+        (15.0, "All 15", "retro-gold"),
+        (20.0, "All 20", "retro-accent"),
     ] {
         let button = gtk::Button::with_label(label);
         button.add_css_class(css);
@@ -27,7 +27,7 @@ pub fn append(container: &gtk::Box, entity: &Entity, state: &AppState) {
     let custom = gtk::SpinButton::with_range(1.0, 20.0, 1.0);
     custom.set_value(15.0);
     custom.set_tooltip_text(Some("Custom value for all present 1–20 attributes"));
-    let set_custom = gtk::Button::with_label("[SET ALL]");
+    let set_custom = gtk::Button::with_label("Set All");
     set_custom.add_css_class("retro-accent");
     let st = state.clone();
     let id = entity.id;
@@ -51,13 +51,13 @@ fn set_all_attributes(state: &AppState, entity_id: EntityId, target: f64) {
     let entity = match state.backend().get_entity(entity_id) {
         Ok(entity) => entity,
         Err(error) => {
-            state.status_label.set_text(&format!("[ERR] Could not refresh entity before preset: {error}"));
+            state.status_label.set_text(&format!("Could not refresh entity: {error}"));
             return;
         }
     };
     let attributes = attr_20_fields(&entity, false);
     if attributes.is_empty() {
-        state.status_label.set_text("[INFO] This entity has no present 1–20 attribute fields to set.");
+        state.status_label.set_text("No editable 1–20 attribute fields found.");
         return;
     }
 
@@ -79,7 +79,7 @@ fn set_all_attributes(state: &AppState, entity_id: EntityId, target: f64) {
     let changed = match state.commit_batch(format!("Set all 1–20 attributes to {target:.0}"), &transaction) {
         Ok(count) => count,
         Err(error) => {
-            state.status_label.set_text(&format!("[ERR] Attribute preset rejected: {error}"));
+            state.status_label.set_text(&format!("Preset rejected: {error}"));
             return;
         }
     };
@@ -108,7 +108,7 @@ fn set_all_attributes(state: &AppState, entity_id: EntityId, target: f64) {
     };
 
     let message = if changed == 0 {
-        format!("[INFO] All present 1–20 attributes are already {target:.0}; no undo batch created.")
+        format!("All present 1–20 attributes are already {target:.0}; no undo batch created.")
     } else {
         format!("[OK] Set {changed} present 1–20 attribute(s) to {target:.0} in one undo batch.")
     };
@@ -123,13 +123,13 @@ fn toggle_entity_freeze(state: &AppState, entity_id: EntityId) {
     let entity = match state.backend().get_entity(entity_id) {
         Ok(entity) => entity,
         Err(error) => {
-            state.status_label.set_text(&format!("[ERR] Could not refresh entity before freeze: {error}"));
+            state.status_label.set_text(&format!("Could not refresh entity: {error}"));
             return;
         }
     };
     let targets = freeze_fields(&entity);
     if targets.is_empty() {
-        state.status_label.set_text("[INFO] This entity has no present attributes or CA/PA to freeze.");
+        state.status_label.set_text("No attributes or CA/PA available to freeze.");
         return;
     }
 
@@ -163,10 +163,10 @@ fn update_freeze_button(button: &gtk::Button, entity: &Entity, state: &AppState)
     let all_frozen = !targets.is_empty()
         && targets.iter().all(|(path, _)| state.freezes.borrow().is_frozen(entity.id, path));
     if all_frozen {
-        button.set_label("[❄ UNFREEZE ALL]");
+        button.set_label("Unfreeze All");
         button.add_css_class("retro-freeze-on");
     } else {
-        button.set_label("[❄ FREEZE ALL]");
+        button.set_label("Freeze All");
         button.remove_css_class("retro-freeze-on");
     }
 }
