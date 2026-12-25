@@ -47,6 +47,7 @@ pub fn attr_badge(value: f64) -> gtk::Label {
 
 pub fn ca_pa_badge(ca: f64, pa: f64) -> gtk::Label {
     let label = gtk::Label::new(Some(&format!("{ca:.0}/{pa:.0}")));
+    label.set_tooltip_text(Some("Current Ability / Potential Ability (out of 200)"));
     label.add_css_class("chip");
     label.add_css_class(if pa >= 165.0 {
         "chip-ok"

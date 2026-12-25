@@ -22,9 +22,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     // Unmistakable 3-card Connection Status LED Strip
     let conn_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let (proc_card, proc_val) = conn_card("FM26 Process", "NOT SCANNED", "conn-off", "conn-val-off");
-    let (mem_card, mem_val) = conn_card("Memory Editing", "DEMO ONLY (NOT LIVE)", "conn-warn", "conn-val-warn");
-    let (save_card, save_val) = conn_card("Linked .fm Save", "NOT LINKED (DEMO)", "conn-off", "conn-val-off");
+    let (proc_card, proc_val) = conn_card("FM26 Process", "Not scanned", "conn-off", "conn-val-off");
+    let (mem_card, mem_val) = conn_card("Memory Access", "Demo data", "conn-off", "conn-val-off");
+    let (save_card, save_val) = conn_card("Linked Save", "None", "conn-off", "conn-val-off");
     conn_row.append(&proc_card);
     conn_row.append(&mem_card);
     conn_row.append(&save_card);
@@ -41,43 +41,35 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let mode = st_conn.backend().mode();
         match *st_conn.detected_pid.borrow() {
             Some(pid) => {
-                set_conn_state(&proc_card_ref, &proc_val_ref, &format!("DETECTED (PID {pid})"), "conn-ok", "conn-val-ok");
+                set_conn_state(&proc_card_ref, &proc_val_ref, &format!("PID {pid}"), "conn-ok", "conn-val-ok");
             }
             None => {
-                set_conn_state(&proc_card_ref, &proc_val_ref, "NOT CONNECTED", "conn-off", "conn-val-off");
+                set_conn_state(&proc_card_ref, &proc_val_ref, "Not connected", "conn-off", "conn-val-off");
             }
         }
         match mode {
-            BackendMode::LiveReadWrite => set_conn_state(&mem_card_ref, &mem_val_ref, "LIVE FM26 (R/W ACTIVE)", "conn-ok", "conn-val-ok"),
-            BackendMode::LiveReadOnly => set_conn_state(&mem_card_ref, &mem_val_ref, "LIVE FM26 (READ-ONLY)", "conn-warn", "conn-val-warn"),
-            BackendMode::Demo => set_conn_state(&mem_card_ref, &mem_val_ref, "DEMO DATA ONLY", "conn-warn", "conn-val-warn"),
+            BackendMode::LiveReadWrite => set_conn_state(&mem_card_ref, &mem_val_ref, "Live (Read-Write)", "conn-ok", "conn-val-ok"),
+            BackendMode::LiveReadOnly => set_conn_state(&mem_card_ref, &mem_val_ref, "Live (Read-Only)", "conn-warn", "conn-val-warn"),
+            BackendMode::Demo => set_conn_state(&mem_card_ref, &mem_val_ref, "Demo data", "conn-off", "conn-val-off"),
         }
         match st_conn.active_save_name.borrow().as_deref() {
             Some(name) => {
-                set_conn_state(&save_card_ref, &save_val_ref, &format!("LINKED: {name}"), "conn-ok", "conn-val-ok");
+                set_conn_state(&save_card_ref, &save_val_ref, name, "conn-ok", "conn-val-ok");
             }
             None => {
-                set_conn_state(&save_card_ref, &save_val_ref, "NOT LINKED (DEMO)", "conn-off", "conn-val-off");
+                set_conn_state(&save_card_ref, &save_val_ref, "None", "conn-off", "conn-val-off");
             }
         }
     });
 
-    // Status banner
-    let banner = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    banner.add_css_class("retro-banner");
-    let headline = gtk::Label::new(Some("LIVE CONNECTION & SAFETY PROTOCOL"));
-    headline.add_css_class("retro-section");
-    headline.set_xalign(0.0);
     let info = gtk::Label::new(Some(
-        "Linking a .fm save file ties your Freeze rules & backups to that save — it does NOT edit the .fm file on disk \
-         or load its players into the Players/Bulk Edit tabs yet. All player/club tabs currently show deterministic DEMO data \
-         until a verified, version-matched game_plugin.dll profile passes every runtime witness.",
+        "Attach to a running FM26 session to edit live players, staff, and clubs. \
+         Linking a .fm save ties backups and Freeze rules to that save without modifying the file on disk.",
     ));
+    info.add_css_class("retro-dim");
     info.set_wrap(true);
     info.set_xalign(0.0);
-    banner.append(&headline);
-    banner.append(&info);
-    content.append(&banner);
+    content.append(&info);
 
     // Quick stats row
     let stats_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -119,7 +111,6 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let scan_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let scan_btn = gtk::Button::with_label("Scan Process");
     let attach_ro_btn = gtk::Button::with_label("Attach Read-Only");
-    attach_ro_btn.add_css_class("retro-gold");
     let attach_rw_btn = gtk::Button::with_label("Attach Read-Write");
     attach_rw_btn.add_css_class("retro-accent");
     let demo_btn = gtk::Button::with_label("Demo Mode");

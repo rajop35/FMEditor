@@ -1,5 +1,5 @@
 use crate::{
-    widgets::{chip, section_label},
+    widgets::chip,
     AppState,
 };
 use adw::prelude::*;
@@ -34,14 +34,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     // ── Control Panel ────────────────────────────────────────────────────────
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
     panel.add_css_class("retro-panel");
-    panel.append(&section_label(
-        "League-Wide Balanced Per-Club Auto-Pick (Max 1 GK Per Club)",
-    ));
-
     let hint = gtk::Label::new(Some(
-        "Pick N players from every top-flight club in a league, balanced across match positions \
-         (GK, CB, FB, CDM, CM, CAM, W, ST) with strictly at most 1 GK per club, then save them \
-         into a new Player Saved Target List for Templates.",
+        "Draft N players per club from the active save's live division (max 1 GK per club) into a new Saved Target List.",
     ));
     hint.add_css_class("retro-dim");
     hint.set_xalign(0.0);
@@ -99,7 +93,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     list_name_entry.set_hexpand(true);
     list_name_entry.set_placeholder_text(Some("List name (optional)"));
 
-    let preview_btn = gtk::Button::with_label("Preview");
+    let preview_btn = gtk::Button::with_label("Refresh");
     let save_btn = gtk::Button::with_label("Draft & Save List");
     save_btn.add_css_class("retro-gold");
 
@@ -284,14 +278,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     members.len()
                 );
                 let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
-                card.add_css_class("retro-panel");
+                card.add_css_class("club-draft-row");
 
                 let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 let expander = gtk::Expander::new(Some(&header));
                 expander.set_expanded(false);
                 expander.set_hexpand(true);
 
-                let rm_club_btn = gtk::Button::with_label("Remove");
+                let rm_club_btn = gtk::Button::with_label("Exclude Club");
                 rm_club_btn.add_css_class("retro-danger");
                 rm_club_btn.set_valign(gtk::Align::Start);
                 rm_club_btn.set_tooltip_text(Some("Exclude this club from the Scout Draft"));
@@ -318,7 +312,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     let pos_chip = chip(pos, if pos == "GK" { "chip-gold" } else { "attr-mid" });
                     let name_lbl = gtk::Label::new(Some(&p.name));
                     name_lbl.add_css_class("retro-mono");
-                    let rating_lbl = gtk::Label::new(Some(&format!("{ca:.0}/{pa:.0}")));
+                    let rating_lbl = gtk::Label::new(Some(&format!("CA {ca:.0}/{pa:.0}")));
+                    rating_lbl.set_tooltip_text(Some("Current Ability / Potential Ability (out of 200)"));
                     rating_lbl.add_css_class("retro-dim");
                     pill.append(&pos_chip);
                     pill.append(&name_lbl);

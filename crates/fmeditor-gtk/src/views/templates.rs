@@ -952,7 +952,7 @@ fn template_card(
     ));
 
     if let Some(path_to_delete) = user_path {
-        let del_btn = gtk::Button::with_label("Delete");
+        let del_btn = gtk::Button::with_label("Delete Template");
         del_btn.add_css_class("retro-danger");
         let st_del = status.clone();
         let tpl_del_name = tpl.name.clone();

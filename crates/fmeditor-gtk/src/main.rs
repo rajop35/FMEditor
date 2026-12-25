@@ -538,14 +538,9 @@ fn build_ui(app: &adw::Application) {
 
     // Header scoreboard bar
     let header = adw::HeaderBar::new();
-    let brand_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let brand = gtk::Label::new(Some("FMEDITOR 26"));
+    let brand = gtk::Label::new(Some("FMEditor 26"));
     brand.add_css_class("retro-brand");
-    let sub = gtk::Label::new(Some("REAL-TIME MEMORY WORKBENCH"));
-    sub.add_css_class("retro-subtitle");
-    brand_box.append(&brand);
-    brand_box.append(&sub);
-    header.set_title_widget(Some(&brand_box));
+    header.set_title_widget(Some(&brand));
 
     let undo_btn = gtk::Button::with_label("Undo");
     let redo_btn = gtk::Button::with_label("Redo");
