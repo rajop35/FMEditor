@@ -630,6 +630,34 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         let mut fmap = BTreeMap::new();
         fields.insert(FieldPath::from_static("role"), FieldValue::String("Staff".into()));
         fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(slice_u32(&buf, 0x10C))));
+
+        // Resolve live staff club: staff+0x1A8 -> contract -> +0x10 -> team -> +0x30 -> club -> +0xC0 name.
+        let contract_ptr = slice_u64(&buf, 0x1A8);
+        if valid_ptr(contract_ptr) {
+            if let Some(team_ptr) = read_u64(pid, contract_ptr + 0x10).filter(|&p| valid_ptr(p)) {
+                let club_name = if let Some((cached, _)) = team_club_memo.get(&team_ptr) {
+                    cached.clone()
+                } else {
+                    let cptr_opt = read_u64(pid, team_ptr + 0x30);
+                    let cname = cptr_opt
+                        .and_then(|cptr| {
+                            club_name_by_ptr
+                                .get(&cptr)
+                                .cloned()
+                                .or_else(|| read_u64(pid, cptr + 0xC0).and_then(|sp| read_fm_string(pid, sp, &mut name_memo)))
+                        })
+                        .unwrap_or_default();
+                    let lname = read_team_division(team_ptr, &mut comp_name_memo, &mut name_memo)
+                        .or_else(|| cptr_opt.and_then(|cptr| club_league_by_ptr.get(&cptr).cloned()))
+                        .unwrap_or_default();
+                    team_club_memo.insert(team_ptr, (cname.clone(), lname));
+                    cname
+                };
+                if !club_name.is_empty() {
+                    fields.insert(FieldPath::from_static("club_name"), FieldValue::String(club_name));
+                }
+            }
+        }
         for &(key, off, enc) in STAFF_ATTR_OFFSETS {
             let la = LiveAddr {
                 address: ptr + off as u64,

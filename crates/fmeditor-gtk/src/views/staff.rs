@@ -6,8 +6,9 @@ use crate::{
 };
 use adw::prelude::*;
 use fmeditor_core::{
+    backend::BackendMode,
     model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
-    search::SearchIndex,
+    search::{fold_ascii, SearchIndex},
 };
 use std::{cell::RefCell, collections::{BTreeMap, HashMap}, rc::Rc};
 
@@ -24,9 +25,20 @@ const STAFF_ATTRS: &[&str] = &[
 ];
 
 pub fn build(page: &gtk::Box, state: &AppState) {
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let search = gtk::SearchEntry::new();
+    search.set_hexpand(true);
     search.set_placeholder_text(Some("Search staff…"));
-    page.append(&search);
+    let club_search = gtk::SearchEntry::new();
+    club_search.set_placeholder_text(Some("Filter club…"));
+    club_search.set_width_chars(20);
+    let count_lbl = gtk::Label::new(Some("0"));
+    count_lbl.add_css_class("chip");
+    count_lbl.add_css_class("chip-gold");
+    controls.append(&search);
+    controls.append(&club_search);
+    controls.append(&count_lbl);
+    page.append(&controls);
 
     let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
     paned.set_vexpand(true);
@@ -57,20 +69,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let transfer_panel = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     transfer_panel.add_css_class("retro-panel");
     transfer_panel.append(&section_label("Mass Transfer (Preserve Roles):"));
-    let clubs = state.backend().list_entities(EntityKind::Club).unwrap_or_default();
     let source_combo = gtk::ComboBoxText::new();
-    source_combo.append(Some("all"), "ALL STAFF");
     let target_combo = gtk::ComboBoxText::new();
-    for club in clubs.iter().take(150) {
-        let id_str = club.id.0.to_string();
-        let label = format!("{} (#{})", club.name, club.id.0);
-        source_combo.append(Some(&id_str), &label);
-        target_combo.append(Some(&id_str), &label);
-    }
-    source_combo.set_active_id(Some("all"));
-    if let Some(first) = clubs.first() {
-        target_combo.set_active_id(Some(&first.id.0.to_string()));
-    }
     let arrow = gtk::Label::new(Some("→"));
     arrow.add_css_class("retro-section");
     let transfer_btn = gtk::Button::with_label("Transfer Staff");
@@ -80,6 +80,35 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     transfer_panel.append(&target_combo);
     transfer_panel.append(&transfer_btn);
     page.append(&transfer_panel);
+
+    let rebuild_transfer_clubs: Rc<dyn Fn()> = {
+        let state = state.clone();
+        let source_combo = source_combo.clone();
+        let target_combo = target_combo.clone();
+        let transfer_panel = transfer_panel.clone();
+        Rc::new(move || {
+            let live_mode = state.backend().mode() != BackendMode::Demo;
+            transfer_panel.set_visible(!live_mode);
+            if live_mode {
+                return;
+            }
+            let clubs = state.backend().list_entities(EntityKind::Club).unwrap_or_default();
+            source_combo.remove_all();
+            target_combo.remove_all();
+            source_combo.append(Some("all"), "All Staff");
+            for club in clubs.iter().take(150) {
+                let id_str = club.id.0.to_string();
+                let label = format!("{} (#{})", club.name, club.id.0);
+                source_combo.append(Some(&id_str), &label);
+                target_combo.append(Some(&id_str), &label);
+            }
+            source_combo.set_active_id(Some("all"));
+            if let Some(first) = clubs.first() {
+                target_combo.set_active_id(Some(&first.id.0.to_string()));
+            }
+        })
+    };
+    rebuild_transfer_clubs();
 
     let st_tx = state.clone();
     transfer_btn.connect_clicked(move |_| {
@@ -125,28 +154,60 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let filtered_ids = Rc::clone(&filtered_ids);
         let list = list.clone();
         let search = search.clone();
+        let club_search = club_search.clone();
+        let count_lbl = count_lbl.clone();
         let state = state.clone();
         Rc::new(move || {
             let q = search.text().trim().to_owned();
+            let club_q = fold_ascii(club_search.text().trim());
             while let Some(child) = list.first_child() {
                 list.remove(&child);
             }
             let staff_ref = staff_vec.borrow();
             let map_ref = id_to_idx.borrow();
-            let ordered = search_index.borrow().search(&q, 250);
-            let mut ids = Vec::with_capacity(ordered.len());
+            let mut ordered: Vec<EntityId> = if q.is_empty() {
+                staff_ref.iter().map(|s| s.id).collect()
+            } else {
+                search_index.borrow().search(&q, 5_000)
+            };
+            if q.is_empty() {
+                ordered.sort_by(|a, b| {
+                    let ca_a = map_ref.get(a).and_then(|&i| staff_ref[i].field("attributes.ca")).and_then(FieldValue::as_f64).unwrap_or(0.0);
+                    let ca_b = map_ref.get(b).and_then(|&i| staff_ref[i].field("attributes.ca")).and_then(FieldValue::as_f64).unwrap_or(0.0);
+                    ca_b.total_cmp(&ca_a)
+                });
+            }
+            let mut ids = Vec::new();
+            let mut matched = 0usize;
             for sid in ordered {
                 let Some(&idx) = map_ref.get(&sid) else { continue };
                 let s = &staff_ref[idx];
+                let cname = match s.field("club_name") {
+                    Some(FieldValue::String(c)) => c.as_str(),
+                    _ => "",
+                };
+                if !club_q.is_empty() && !fold_ascii(cname).contains(&club_q) {
+                    continue;
+                }
+                matched += 1;
+                if ids.len() >= 250 {
+                    continue;
+                }
                 ids.push(s.id);
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 let left = gtk::Box::new(gtk::Orientation::Vertical, 1);
                 left.set_hexpand(true);
                 let name = gtk::Label::new(Some(&s.name));
                 name.set_xalign(0.0);
+                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 let ca = s.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
                 let pa = s.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
-                let meta = gtk::Label::new(Some(&format!("CA {ca:.0} / PA {pa:.0}")));
+                let meta_txt = if cname.is_empty() {
+                    format!("CA {ca:.0} / PA {pa:.0}")
+                } else {
+                    format!("{cname}  •  CA {ca:.0} / PA {pa:.0}")
+                };
+                let meta = gtk::Label::new(Some(&meta_txt));
                 meta.add_css_class("retro-subtitle");
                 meta.set_xalign(0.0);
                 left.append(&name);
@@ -162,6 +223,11 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 let lr = gtk::ListBoxRow::new();
                 lr.set_child(Some(&row));
                 list.append(&lr);
+            }
+            if matched > ids.len() {
+                count_lbl.set_text(&format!("{} / {} SHOWN", ids.len(), matched));
+            } else {
+                count_lbl.set_text(&format!("{} SHOWN", ids.len()));
             }
             *filtered_ids.borrow_mut() = ids;
         })
@@ -184,6 +250,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let rl_search = Rc::clone(&render_list);
     let debounced_search = debounce(std::time::Duration::from_millis(60), move || rl_search());
     search.connect_search_changed(move |_| debounced_search());
+    let rl_club = Rc::clone(&render_list);
+    let debounced_club = debounce(std::time::Duration::from_millis(60), move || rl_club());
+    club_search.connect_search_changed(move |_| debounced_club());
 
     let filt_sel = Rc::clone(&filtered_ids);
     let sel_id = Rc::clone(&selected_id);
@@ -203,9 +272,11 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let rl_ref = Rc::clone(&render_list);
     let rd_ref = Rc::clone(&render_detail);
     let sel_ref = Rc::clone(&selected_id);
+    let rtc_ref = Rc::clone(&rebuild_transfer_clubs);
     state.on_refresh_kinds(
         vec![crate::ChangeKind::Entities, crate::ChangeKind::BackendSwapped],
         move || {
+        rtc_ref();
         if let Ok(fresh) = st_ref.backend().list_entities(EntityKind::Staff) {
             *idx_ref.borrow_mut() = SearchIndex::build(&fresh);
             *map_ref.borrow_mut() = fresh.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
