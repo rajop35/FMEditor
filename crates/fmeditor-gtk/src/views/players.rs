@@ -1,5 +1,5 @@
 use crate::{
-    views::{attribute_toolbar, saved_lists},
+    views::{attribute_toolbar, player_filters::PlayerFilterBar, saved_lists},
     widgets::{attr_badge, attr_css_class, ca_pa_badge, chip, debounce, pretty_field, section_label},
     AppState,
 };
@@ -155,6 +155,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     lc_bar.append(&add_shown_btn);
     page.append(&lc_bar);
 
+    let pfilter_bar = PlayerFilterBar::new(false);
+    page.append(&pfilter_bar.widget);
+
     let syncing_clubs = Rc::new(std::cell::Cell::new(false));
 
     // Fixed-split layout (replaces draggable GtkPaned slider so panes never overlap on mistouch).
@@ -214,6 +217,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let league_combo = league_combo.clone();
         let club_combo = club_combo.clone();
         let club_search = club_search.clone();
+        let pfilter_bar = pfilter_bar.clone();
         let count_lbl = count_lbl.clone();
         let state = state.clone();
         Rc::new(move || {
@@ -269,6 +273,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                             continue;
                         }
                     }
+                }
+                if !pfilter_bar.matches(player) {
+                    continue;
                 }
                 let ok = match mode.as_str() {
                     "wonderkids" => {
@@ -443,6 +450,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let rl_club_search = Rc::clone(&render_list);
     let debounced_club_search = debounce(std::time::Duration::from_millis(60), move || rl_club_search());
     club_search.connect_search_changed(move |_| debounced_club_search());
+    let rl_pf = Rc::clone(&render_list);
+    pfilter_bar.connect_changed(move || rl_pf());
     let st_add_all = state.clone();
     let fids_add_all = Rc::clone(&filtered_ids);
     add_shown_btn.connect_clicked(move |_| {

@@ -1,4 +1,5 @@
 use crate::{
+    views::player_filters::PlayerFilterBar,
     widgets::{section_label, show_diff_dialog},
     AppState,
 };
@@ -54,6 +55,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     row1.append(&filter);
     panel.append(&row1);
 
+    let pfilter_bar = PlayerFilterBar::new(true);
+    panel.append(&pfilter_bar.widget);
+
     panel.append(&section_label("2. Field & Operation"));
     let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let field_combo = gtk::ComboBoxText::new();
@@ -103,12 +107,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     page.append(&summary);
 
     let field_combo_scope = field_combo.clone();
+    let pf_scope = pfilter_bar.clone();
     scope.connect_changed(move |cb| {
         let kind = match cb.active_id().as_deref() {
             Some("staff") => EntityKind::Staff,
             Some("clubs") => EntityKind::Club,
             _ => EntityKind::Player,
         };
+        pf_scope.widget.set_visible(kind == EntityKind::Player);
         populate_fields(&field_combo_scope, kind);
     });
 
@@ -121,6 +127,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let min_sp = min_spin;
     let amt_sp = amount;
     let sum_lbl = summary;
+    let pf_apply = pfilter_bar;
     preview_btn.connect_clicked(move |_| {
         let kind = match sc.active_id().as_deref() {
             Some("staff") => EntityKind::Staff,
@@ -136,6 +143,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             Ok(all) => all
                 .into_iter()
                 .filter(|e| name_q.is_empty() || e.name.to_lowercase().contains(&name_q))
+                .filter(|e| kind != EntityKind::Player || pf_apply.matches(e))
                 .filter(|e| match mode.as_str() {
                     "wonderkids" => {
                         e.field("age").and_then(FieldValue::as_f64).unwrap_or(99.0) <= 21.0

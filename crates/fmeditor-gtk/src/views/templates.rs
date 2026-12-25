@@ -1,4 +1,5 @@
 use crate::{
+    views::player_filters::PlayerFilterBar,
     widgets::{chip, debounce, pretty_field, section_label, show_diff_dialog},
     AppState,
 };
@@ -679,8 +680,8 @@ fn show_add_items_picker(
 ) {
     let dialog = gtk::Window::builder()
         .title(format!("Add items to '{list_name}'"))
-        .default_width(640)
-        .default_height(520)
+        .default_width(920)
+        .default_height(580)
         .modal(true)
         .build();
     if let Some(parent) = state.window.borrow().as_ref() {
@@ -709,6 +710,10 @@ fn show_add_items_picker(
     }));
     kind_combo.set_sensitive(!kind_locked);
     root.append(&kind_combo);
+
+    let pfilter_bar = PlayerFilterBar::new(true);
+    pfilter_bar.widget.set_visible(initial_kind == EntityKind::Player);
+    root.append(&pfilter_bar.widget);
 
     let mut all_entities = Vec::new();
     for entity_kind in [EntityKind::Club, EntityKind::Player, EntityKind::Staff] {
@@ -746,6 +751,7 @@ fn show_add_items_picker(
         let search = search.clone();
         let count_lbl = count_lbl.clone();
         let kind_combo = kind_combo.clone();
+        let pfilter_bar = pfilter_bar.clone();
         Rc::new(move || {
             let query = search.text().trim().to_owned();
             let selected_kind = match kind_combo.active_id().as_deref() {
@@ -762,11 +768,30 @@ fn show_add_items_picker(
                 .filter(|id| picker_map.get(id).is_some_and(|idx| entities[*idx].kind == selected_kind))
                 .copied()
                 .collect();
-            for eid in picker_index.search(&query, 200) {
-                if picker_map.get(&eid).is_some_and(|idx| entities[*idx].kind == selected_kind)
-                    && !order.contains(&eid)
-                {
+            let search_cap = if selected_kind == EntityKind::Player && !pfilter_bar.is_default() {
+                100_000
+            } else {
+                200
+            };
+            let candidates: Vec<EntityId> = if query.is_empty() && selected_kind == EntityKind::Player && !pfilter_bar.is_default() {
+                entities.iter().filter(|e| e.kind == EntityKind::Player).map(|e| e.id).collect()
+            } else {
+                picker_index.search(&query, search_cap)
+            };
+            for eid in candidates {
+                let Some(&idx) = picker_map.get(&eid) else { continue };
+                let entity = &entities[idx];
+                if entity.kind != selected_kind {
+                    continue;
+                }
+                if selected_kind == EntityKind::Player && !pfilter_bar.matches(entity) {
+                    continue;
+                }
+                if !order.contains(&eid) {
                     order.push(eid);
+                    if order.len() >= 250 {
+                        break;
+                    }
                 }
             }
             for eid in order {
@@ -816,10 +841,14 @@ fn show_add_items_picker(
     search.connect_search_changed(move |_| debounced_search());
     let working_kind = Rc::clone(&working);
     let rr_kind = Rc::clone(&render_rows);
-    kind_combo.connect_changed(move |_| {
+    let pf_kind = pfilter_bar.clone();
+    kind_combo.connect_changed(move |cb| {
         working_kind.borrow_mut().clear();
+        pf_kind.widget.set_visible(cb.active_id().as_deref() == Some("player"));
         rr_kind();
     });
+    let rr_pf = Rc::clone(&render_rows);
+    pfilter_bar.connect_changed(move || rr_pf());
 
     let btns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     btns.set_halign(gtk::Align::End);
