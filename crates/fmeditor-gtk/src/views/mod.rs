@@ -1,3 +1,4 @@
+mod auto_pick;
 mod bulk_edit;
 mod attribute_toolbar;
 mod clubs;
@@ -29,6 +30,7 @@ pub fn build_stack(state: &AppState) -> gtk::Stack {
             "bulk" => bulk_edit::build(&page, state),
             "clubs" => clubs::build(&page, state),
             "staff" => staff::build(&page, state),
+            "autopick" => auto_pick::build(&page, state),
             "templates" => templates::build(&page, state),
             "journal" => journal::build(&page, state),
             "profile" => profile::build(&page),
@@ -54,7 +56,7 @@ pub fn navigation_list(stack: &gtk::Stack) -> gtk::Widget {
     sidebar.set_vexpand(true);
     wrapper.append(&sidebar);
 
-    let footer = gtk::Label::new(Some("BUILD v1.6\nLINUX / WAYLAND\nFM26 • NO SQLITE"));
+    let footer = gtk::Label::new(Some("BUILD v1.5.2\nLINUX / WAYLAND\nFM26 • NO SQLITE"));
     footer.add_css_class("retro-subtitle");
     footer.set_xalign(0.0);
     footer.set_margin_start(8);
@@ -87,13 +89,14 @@ fn page(title: &str, subtitle: &str) -> gtk::Box {
     page
 }
 
-fn views() -> [(&'static str, &'static str, &'static str); 8] {
+fn views() -> [(&'static str, &'static str, &'static str); 9] {
     [
         ("dashboard", "Dashboard", "SYSTEM HEALTH • PROCESS LINK • FM26 SAVE FILES"),
         ("players", "Players", "INDIVIDUAL SCOUT & ATTRIBUTE EDITOR (1-20)"),
         ("bulk", "Bulk Edit", "FILTER • FORMULA • MANDATORY DIFF • ATOMIC UNDO"),
         ("clubs", "Clubs", "FINANCES • FACILITIES • STADIUM • KITS • SQUAD FIX"),
         ("staff", "Staff", "COACHES • SCOUTS • MASS TRANSFER (KEEP ROLES)"),
+        ("autopick", "Scout Drafts", "LEAGUE-WIDE BALANCED PER-CLUB SQUAD DRAFTER"),
         ("templates", "Templates", "PRESET LIBRARY • PREVIEW APPLY • CAPTURE ENTITY"),
         ("journal", "Journal", "UNDO/REDO • CHECKPOINTS • FREEZES • CSV/JSON"),
         ("profile", "Scanner", "PE64 INSPECTOR • PROFILES • WITNESSES • AOB"),

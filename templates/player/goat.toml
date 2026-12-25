@@ -207,7 +207,7 @@ field = "attributes.physical.strength"
 mode = "set"
 value = { type = "u8", value = 20 }
 
-# Hidden & Personality (all 20)
+# Hidden & Personality (all 20 except Controversy = 3, Temperament = 12)
 [[rules]]
 field = "attributes.hidden.adaptability"
 mode = "set"
@@ -239,9 +239,14 @@ mode = "set"
 value = { type = "u8", value = 20 }
 
 [[rules]]
+field = "attributes.hidden.controversy"
+mode = "set"
+value = { type = "u8", value = 3 }
+
+[[rules]]
 field = "attributes.hidden.temperament"
 mode = "set"
-value = { type = "u8", value = 20 }
+value = { type = "u8", value = 12 }
 
 # Goalkeeping (all 20 — truly everything max)
 [[rules]]

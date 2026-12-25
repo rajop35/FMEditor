@@ -31,3 +31,15 @@ position_filter = "position.striker"
 field = "position.striker"
 mode = "floor"
 value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.hidden.controversy"
+mode = "cap"
+value = { type = "u8", value = 6 }
+position_filter = "position.striker"
+
+[[rules]]
+field = "attributes.hidden.temperament"
+mode = "floor"
+value = { type = "u8", value = 12 }
+position_filter = "position.striker"

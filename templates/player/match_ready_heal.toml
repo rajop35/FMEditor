@@ -42,3 +42,13 @@ value = { type = "u8", value = 0 }
 field = "status.unhappy"
 mode = "set"
 value = { type = "bool", value = false }
+
+[[rules]]
+field = "attributes.hidden.controversy"
+mode = "cap"
+value = { type = "u8", value = 6 }
+
+[[rules]]
+field = "attributes.hidden.temperament"
+mode = "floor"
+value = { type = "u8", value = 12 }

@@ -267,6 +267,22 @@ mod tests {
         ] {
             let template = EditTemplate::from_toml(source).unwrap();
             assert!(!template.rules.is_empty());
+            if template.kind == EntityKind::Player {
+                let controversy = template
+                    .rules
+                    .iter()
+                    .find(|r| r.field.as_str() == "attributes.hidden.controversy")
+                    .and_then(|r| r.value.as_f64())
+                    .unwrap_or(99.0);
+                let temperament = template
+                    .rules
+                    .iter()
+                    .find(|r| r.field.as_str() == "attributes.hidden.temperament")
+                    .and_then(|r| r.value.as_f64())
+                    .unwrap_or(0.0);
+                assert!(controversy <= 6.0, "{}: controversy {controversy} too high", template.name);
+                assert_eq!(temperament, 12.0, "{}: temperament must be 12", template.name);
+            }
         }
     }
 

@@ -239,9 +239,14 @@ mode = "set"
 value = { type = "u8", value = 16 }
 
 [[rules]]
+field = "attributes.hidden.controversy"
+mode = "set"
+value = { type = "u8", value = 5 }
+
+[[rules]]
 field = "attributes.hidden.temperament"
 mode = "set"
-value = { type = "u8", value = 15 }
+value = { type = "u8", value = 12 }
 
 # Goalkeeping (varied 13–17 around 15)
 [[rules]]

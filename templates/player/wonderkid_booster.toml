@@ -29,6 +29,16 @@ mode = "floor"
 value = { type = "u8", value = 15 }
 
 [[rules]]
+field = "attributes.hidden.controversy"
+mode = "cap"
+value = { type = "u8", value = 6 }
+
+[[rules]]
+field = "attributes.hidden.temperament"
+mode = "floor"
+value = { type = "u8", value = 12 }
+
+[[rules]]
 field = "attributes.physical.natural_fitness"
 mode = "floor"
 value = { type = "u8", value = 15 }
