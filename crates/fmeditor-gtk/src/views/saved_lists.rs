@@ -78,7 +78,8 @@ pub fn quick_add_button(entity_id: EntityId, state: &AppState, compact: bool) ->
     button
 }
 
-/// Adds multiple entities (e.g. a filtered club squad) to the last-used Saved Target List at once.
+/// Adds multiple entities (e.g. a filtered league/club squad) to the last-used Saved Target List
+/// in O(N) time using the shared EntityPool (zero cloning, zero UI freeze).
 pub fn quick_add_many(entity_ids: &[EntityId], state: &AppState) {
     if entity_ids.is_empty() {
         state.status_label.set_text("No players shown to add.");
@@ -89,31 +90,37 @@ pub fn quick_add_many(entity_ids: &[EntityId], state: &AppState) {
         state.status_label.set_text("No last-used list yet — click + List once to pick or create one.");
         return;
     };
-    let backend = state.backend();
-    let mut added = 0usize;
-    let mut skipped = 0usize;
-    let mut last_err: Option<String> = None;
-    {
+    let players = state.players();
+    let player_map = state.player_map();
+    let staff = state.staff();
+    let staff_map = state.staff_map();
+    let clubs = state.clubs();
+    let club_map = state.club_map();
+
+    let mut refs: Vec<&fmeditor_core::model::Entity> = Vec::with_capacity(entity_ids.len());
+    for id in entity_ids {
+        if let Some(&i) = player_map.get(id) {
+            refs.push(&players[i]);
+        } else if let Some(&i) = staff_map.get(id) {
+            refs.push(&staff[i]);
+        } else if let Some(&i) = club_map.get(id) {
+            refs.push(&clubs[i]);
+        }
+    }
+
+    let (added, skipped) = {
         let Some(list) = store.get_mut(&last_name) else {
             state.status_label.set_text(&format!("Last-used list '{last_name}' no longer exists."));
             return;
         };
-        for id in entity_ids {
-            let Ok(entity) = backend.get_entity(*id) else { continue };
-            match list.try_add_entity(&entity) {
-                Ok(true) => added += 1,
-                Ok(false) => skipped += 1,
-                Err(err) => {
-                    last_err = Some(err);
-                    break;
-                }
+        match list.try_add_many(&refs) {
+            Ok(counts) => counts,
+            Err(err) => {
+                state.status_label.set_text(&format!("{err}"));
+                return;
             }
         }
-    }
-    if let Some(err) = last_err {
-        state.status_label.set_text(&format!("{err}"));
-        return;
-    }
+    };
     let message = format!(
         "Added {added} item(s) to '{last_name}' ({skipped} already present)."
     );

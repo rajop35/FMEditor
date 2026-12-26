@@ -4,6 +4,24 @@ description = "Boosts finishing, composure, off the ball, pace, and ST familiari
 variables = []
 
 [[rules]]
+field = "attributes.ca"
+mode = "floor"
+value = { type = "u8", value = 175 }
+position_filter = "position.striker"
+
+[[rules]]
+field = "attributes.pa"
+mode = "floor"
+value = { type = "u8", value = 185 }
+position_filter = "position.striker"
+
+[[rules]]
+field = "attributes.rca"
+mode = "floor"
+value = { type = "u8", value = 175 }
+position_filter = "position.striker"
+
+[[rules]]
 field = "attributes.technical.finishing"
 mode = "floor"
 value = { type = "u8", value = 18 }

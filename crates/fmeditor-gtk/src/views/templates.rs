@@ -223,9 +223,6 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let store = Rc::clone(&store);
         let state = state.clone();
         let active_list_name = Rc::clone(&active_list_name);
-        let update_badge = Rc::clone(&update_badge);
-        let render_combo = Rc::clone(&render_combo);
-        let slot = Rc::clone(&render_members_slot);
         let status = status.clone();
         Rc::new(move || {
             while let Some(c) = members_wrap.first_child() {
@@ -256,10 +253,16 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 "List '{active}' Members ({} items) — click to expand / remove",
                 entries.len()
             )));
-            if entries.len() > 12 {
-                members_expander.set_expanded(false);
+            if entries.len() > 12 && !members_expander.is_expanded() {
+                // Lazy-load: don't build hundreds of hidden GTK widgets while collapsed!
+                return;
             }
-            for entry in entries {
+            if !members_expander.is_expanded() {
+                return;
+            }
+            const MAX_VISIBLE_PILLS: usize = 150;
+            let total_entries = entries.len();
+            for entry in entries.into_iter().take(MAX_VISIBLE_PILLS) {
                 let pill = gtk::Box::new(gtk::Orientation::Horizontal, 4);
                 pill.add_css_class("attr-row");
                 let nm = gtk::Label::new(Some(&entry.name));
@@ -269,9 +272,6 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 let store_rm = Rc::clone(&store);
                 let active_rm = active.clone();
                 let entry_name = entry.name.clone();
-                let ub_rm = Rc::clone(&update_badge);
-                let rc_rm = Rc::clone(&render_combo);
-                let slot_rm = Rc::clone(&slot);
                 let st_rm = status.clone();
                 let state_rm = state.clone();
                 rm.connect_clicked(move |_| {
@@ -280,21 +280,33 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     }
                     if let Some(error) = persist_store(&state_rm) {
                         st_rm.set_text(&format!("{error}"));
-                    }
-                    st_rm.set_text(&format!("Removed '{entry_name}' from '{active_rm}'."));
-                    ub_rm();
-                    rc_rm();
-                    if let Some(f) = slot_rm.borrow().as_ref() {
-                        f();
+                    } else {
+                        st_rm.set_text(&format!("Removed '{entry_name}' from '{active_rm}'."));
                     }
                 });
                 pill.append(&nm);
                 pill.append(&rm);
                 members_wrap.insert(&pill, -1);
             }
+            if total_entries > MAX_VISIBLE_PILLS {
+                let more = gtk::Label::new(Some(&format!(
+                    "… and {} more item(s) hidden for performance.",
+                    total_entries - MAX_VISIBLE_PILLS
+                )));
+                more.add_css_class("retro-dim");
+                members_wrap.insert(&more, -1);
+            }
         })
     };
     *render_members_slot.borrow_mut() = Some(Rc::clone(&render_members));
+    {
+        let rm_exp = Rc::clone(&render_members);
+        members_expander.connect_expanded_notify(move |exp| {
+            if exp.is_expanded() {
+                rm_exp();
+            }
+        });
+    }
 
     render_combo();
     update_badge();
@@ -311,23 +323,25 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             members_refresh();
     });
 
-    // Combo selection handler
+    // Combo selection handler (save quietly without broadcasting a redundant full rebuild!)
     let active_cb = Rc::clone(&active_list_name);
     let store_cb = Rc::clone(&store);
     let ub_cb = Rc::clone(&update_badge);
     let rm_cb = Rc::clone(&render_members);
+    let me_cb = members_expander.clone();
     let syncing_cb = Rc::clone(&syncing_combo);
     let state_cb = state.clone();
     list_combo.connect_changed(move |combo| {
         if syncing_cb.get() {
             return;
         }
+        me_cb.set_expanded(false);
         match combo.active_id().as_deref() {
             Some("__none__") | None => *active_cb.borrow_mut() = None,
             Some(id) => {
                 *active_cb.borrow_mut() = Some(id.to_owned());
                 store_cb.borrow_mut().set_last_used(id.to_owned());
-                if let Some(error) = persist_store(&state_cb) {
+                if let Err(error) = state_cb.save_target_lists() {
                     state_cb.status_label.set_text(&format!("{error}"));
                 }
             }
@@ -859,26 +873,24 @@ fn show_add_items_picker(
     let d_cancel = dialog.clone();
     cancel.connect_clicked(move |_| d_cancel.close());
 
+    let _ = (render_combo, update_badge, render_members);
     let d_ok = dialog.clone();
     let state_add = state.clone();
     add_btn.connect_clicked(move |_| {
         let chosen = working.borrow().clone();
-        let mut added = 0usize;
         let mut updated_store = store.borrow().clone();
         let Some(list) = updated_store.get_mut(&list_name) else {
             status_out.set_text("Selected target list no longer exists.");
             return;
         };
-        for entity in entities.iter().filter(|e| chosen.contains(&e.id)) {
-            match list.try_add_entity(entity) {
-                Ok(true) => added += 1,
-                Ok(false) => {}
-                Err(err) => {
-                    status_out.set_text(&format!("{err}"));
-                    return;
-                }
+        let picked: Vec<&Entity> = entities.iter().filter(|e| chosen.contains(&e.id)).collect();
+        let added = match list.try_add_many(&picked) {
+            Ok((added, _)) => added,
+            Err(err) => {
+                status_out.set_text(&format!("{err}"));
+                return;
             }
-        }
+        };
         if added == 0 {
             status_out.set_text(&format!("No new items were added to '{list_name}'."));
             d_ok.close();
@@ -889,9 +901,6 @@ fn show_add_items_picker(
             status_out.set_text(&format!("Could not save target lists: {error}"));
             return;
         }
-        render_combo();
-        update_badge();
-        render_members();
         status_out.set_text(&message);
         d_ok.close();
     });

@@ -1,23 +1,23 @@
 name = "MiddleClass"
 kind = "player"
-description = "Sets every player attribute around 15 (balanced mix between 13 and 17, CA/PA 150) for a solid first-team squad player."
+description = "Sets every player attribute around 15 (balanced mix between 13 and 17) with FM-accurate CA/PA 195/200 so the match engine won't nerf stats down."
 variables = []
 
-# Ability
+# Ability (FM-accurate for all attributes averaging ~15.2 with strong footedness)
 [[rules]]
 field = "attributes.ca"
 mode = "set"
-value = { type = "u8", value = 150 }
+value = { type = "u8", value = 195 }
 
 [[rules]]
 field = "attributes.pa"
 mode = "set"
-value = { type = "u8", value = 155 }
+value = { type = "u8", value = 200 }
 
 [[rules]]
 field = "attributes.rca"
 mode = "set"
-value = { type = "u8", value = 150 }
+value = { type = "u8", value = 195 }
 
 # Technical (varied 13–17 around 15)
 [[rules]]

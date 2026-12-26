@@ -3,14 +3,19 @@ kind = "player"
 description = "Legendary defender blueprint: every defensive, positioning, leadership, and personality stat at 20, with all other outfield attributes high (15–19)."
 variables = []
 
-# Ability
+# Ability (FM-accurate for 15–20 across every attribute and maxed defending)
 [[rules]]
 field = "attributes.ca"
 mode = "floor"
-value = { type = "u8", value = 195 }
+value = { type = "u8", value = 200 }
 
 [[rules]]
 field = "attributes.pa"
+mode = "floor"
+value = { type = "u8", value = 200 }
+
+[[rules]]
+field = "attributes.rca"
 mode = "floor"
 value = { type = "u8", value = 200 }
 

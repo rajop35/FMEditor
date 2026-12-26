@@ -11,7 +11,7 @@ value = { type = "u8", value = 5 }
 [[rules]]
 field = "attributes.pa"
 mode = "floor"
-value = { type = "u8", value = 180 }
+value = { type = "u8", value = 190 }
 
 [[rules]]
 field = "attributes.mental.determination"

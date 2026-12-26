@@ -7,7 +7,7 @@ variables = []
 [[rules]]
 field = "attributes.ca"
 mode = "floor"
-value = { type = "u8", value = 195 }
+value = { type = "u8", value = 200 }
 
 [[rules]]
 field = "attributes.pa"

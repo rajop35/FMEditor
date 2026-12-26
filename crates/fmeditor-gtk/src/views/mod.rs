@@ -59,7 +59,7 @@ pub fn navigation_list(stack: &gtk::Stack) -> gtk::Widget {
     sidebar.set_vexpand(true);
     wrapper.append(&sidebar);
 
-    let footer = gtk::Label::new(Some("v2.2.0 • Linux"));
+    let footer = gtk::Label::new(Some("v2.2.5 • Linux"));
     footer.add_css_class("retro-subtitle");
     footer.set_xalign(0.0);
     footer.set_margin_start(8);

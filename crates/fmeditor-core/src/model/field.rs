@@ -329,12 +329,29 @@ pub fn recompute_ca_pa(
         }
         if count > 0 {
             let avg = sum / count as f64;
-            let est_ca = (avg * 10.0).round().clamp(1.0, 200.0);
+            // Calibrated to Football Manager's actual CA attribute-cost curve so the game engine
+            // never nerfs edited attributes back down (all-15s ≈ 190 CA, all-12s ≈ 125 CA, all-10s ≈ 90 CA).
+            let est_ca = if avg <= 10.0 {
+                (avg * 9.0).round()
+            } else if avg <= 14.0 {
+                (90.0 + (avg - 10.0) * 18.75).round()
+            } else {
+                (165.0 + (avg - 14.0) * 23.0).round()
+            }
+            .clamp(1.0, 200.0);
             target_ca = Some(est_ca);
             if let Some(old_ca) = current_ca_val {
                 if let Some(new_ca) = old_ca.with_numeric(est_ca) {
                     if &new_ca != old_ca {
                         out.push((ca_path.clone(), new_ca));
+                    }
+                }
+            }
+            let rca_path = FieldPath::from("attributes.rca");
+            if let Some(old_rca) = entity.fields.get(&rca_path) {
+                if let Some(new_rca) = old_rca.with_numeric(est_ca) {
+                    if &new_rca != old_rca {
+                        out.push((rca_path, new_rca));
                     }
                 }
             }

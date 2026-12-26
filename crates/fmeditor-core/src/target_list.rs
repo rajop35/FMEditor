@@ -88,6 +88,59 @@ impl TargetList {
         Ok(true)
     }
 
+    /// O(N) bulk add with HashSet deduplication (avoids O(N²) UI freezes when adding whole leagues/clubs).
+    pub fn try_add_many(&mut self, entities: &[&Entity]) -> Result<(usize, usize), String> {
+        use std::collections::HashSet;
+        let mut seen_uids: HashSet<i64> = self
+            .entries
+            .iter()
+            .filter_map(|e| e.uid.filter(|&u| u > 0))
+            .collect();
+        let mut seen_names: HashSet<String> = self
+            .entries
+            .iter()
+            .map(|e| e.name.to_ascii_lowercase())
+            .collect();
+
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        for entity in entities {
+            if self.entries.is_empty() {
+                self.kind = Some(entity.kind);
+            } else {
+                match self.kind {
+                    Some(kind) if kind != entity.kind => {
+                        return Err(format!(
+                            "List '{}' already holds {:?}(s); cannot add a {:?}.",
+                            self.name, kind, entity.kind
+                        ));
+                    }
+                    None => {
+                        return Err(format!(
+                            "List '{}' has entries but no known entity type; clear it before adding a {:?}.",
+                            self.name, entity.kind
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+            let uid = entity.field("uid").and_then(FieldValue::as_f64).map(|v| v as i64).filter(|&u| u > 0);
+            let name_lc = entity.name.to_ascii_lowercase();
+            let dup = uid.is_some_and(|u| seen_uids.contains(&u)) || seen_names.contains(&name_lc);
+            if dup {
+                skipped += 1;
+                continue;
+            }
+            if let Some(u) = uid {
+                seen_uids.insert(u);
+            }
+            seen_names.insert(name_lc);
+            self.entries.push(TargetEntry::from_entity(entity));
+            added += 1;
+        }
+        Ok((added, skipped))
+    }
+
     pub fn remove_by_name(&mut self, name: &str) {
         self.entries.retain(|e| !e.name.eq_ignore_ascii_case(name));
         if self.entries.is_empty() {
