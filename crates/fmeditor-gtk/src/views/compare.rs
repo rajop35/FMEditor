@@ -6,10 +6,9 @@ use adw::prelude::*;
 use fmeditor_core::{
     leagues::player_best_slot,
     leagues::PositionSlot,
-    model::{Entity, EntityId, EntityKind, FieldValue},
-    search::SearchIndex,
+    model::{Entity, EntityId, FieldValue},
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::rc::Rc;
 
 const COMPARE_GROUPS: &[(&str, &[&str])] = &[
     (
@@ -112,28 +111,20 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     scroll.set_child(Some(&results));
     page.append(&scroll);
 
-    let init_players = state.backend().list_entities(EntityKind::Player).unwrap_or_default();
-    let init_idx = SearchIndex::build(&init_players);
-    let init_map: HashMap<EntityId, usize> = init_players.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
-    let players = Rc::new(RefCell::new(init_players));
-    let search_idx = Rc::new(RefCell::new(init_idx));
-    let id_map = Rc::new(RefCell::new(init_map));
     let syncing = Rc::new(std::cell::Cell::new(false));
 
     let fill_combo = {
-        let players = Rc::clone(&players);
-        let search_idx = Rc::clone(&search_idx);
-        let id_map = Rc::clone(&id_map);
+        let state = state.clone();
         let syncing = Rc::clone(&syncing);
         Rc::new(move |combo: &gtk::ComboBoxText, q: &str, default_idx: usize| {
             syncing.set(true);
             let prev = combo.active_id();
-            let pref = players.borrow();
-            let mref = id_map.borrow();
+            let pref = state.players();
+            let mref = state.player_map();
             let ids: Vec<EntityId> = if q.trim().is_empty() {
                 pref.iter().take(40).map(|p| p.id).collect()
             } else {
-                search_idx.borrow().search(q.trim(), 40)
+                state.player_index().search(q.trim(), 40)
             };
             combo.remove_all();
             for id in &ids {
@@ -153,8 +144,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     };
 
     let render_diff: Rc<dyn Fn()> = {
-        let players = Rc::clone(&players);
-        let id_map = Rc::clone(&id_map);
+        let state = state.clone();
         let combo_a = combo_a.clone();
         let combo_b = combo_b.clone();
         let results = results.clone();
@@ -162,8 +152,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             while let Some(c) = results.first_child() {
                 results.remove(&c);
             }
-            let pref = players.borrow();
-            let mref = id_map.borrow();
+            let pref = state.players();
+            let mref = state.player_map();
             let pa = combo_a
                 .active_id()
                 .and_then(|s| s.parse::<u32>().ok())
@@ -320,10 +310,6 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let rd_b = Rc::clone(&render_diff);
     combo_b.connect_changed(move |_| if !sy_b.get() { rd_b() });
 
-    let st_swap = state.clone();
-    let p_swap = Rc::clone(&players);
-    let idx_swap = Rc::clone(&search_idx);
-    let map_swap = Rc::clone(&id_map);
     let fc_swap = Rc::clone(&fill_combo);
     let ca_swap = combo_a;
     let cb_swap = combo_b;
@@ -331,13 +317,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let sb_swap = search_b;
     let rd_swap = Rc::clone(&render_diff);
     state.on_refresh_kinds(vec![crate::ChangeKind::BackendSwapped], move || {
-        if let Ok(fresh) = st_swap.backend().list_entities(EntityKind::Player) {
-            *idx_swap.borrow_mut() = SearchIndex::build(&fresh);
-            *map_swap.borrow_mut() = fresh.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
-            *p_swap.borrow_mut() = fresh;
-            fc_swap(&ca_swap, sa_swap.text().as_str(), 0);
-            fc_swap(&cb_swap, sb_swap.text().as_str(), 1);
-            rd_swap();
-        }
+        fc_swap(&ca_swap, sa_swap.text().as_str(), 0);
+        fc_swap(&cb_swap, sb_swap.text().as_str(), 1);
+        rd_swap();
     });
 }

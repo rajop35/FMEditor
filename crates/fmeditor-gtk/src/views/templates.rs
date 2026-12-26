@@ -132,24 +132,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     suggestions_bar.set_column_spacing(6);
     page.append(&suggestions_bar);
 
-    // Cached combined fuzzy index for instant club/player/staff suggestions
-    let build_suggest_cache = |st: &AppState| {
-        let mut all = Vec::new();
-        for kind in [EntityKind::Club, EntityKind::Player, EntityKind::Staff] {
-            if let Ok(mut list) = st.backend().list_entities(kind) {
-                all.append(&mut list);
-            }
-        }
-        let idx = SearchIndex::build(&all);
-        let map: HashMap<EntityId, usize> = all.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
-        (all, idx, map)
-    };
-    let suggest_cache = Rc::new(RefCell::new(build_suggest_cache(state)));
-    let st_sug_ref = state.clone();
-    let cache_sug_ref = Rc::clone(&suggest_cache);
-    state.on_refresh_kinds(vec![crate::ChangeKind::BackendSwapped], move || {
-        *cache_sug_ref.borrow_mut() = build_suggest_cache(&st_sug_ref);
-    });
+    // Live fuzzy suggestions read directly from the single shared AppState EntityPool (zero cloning!)
 
     // Template Cards Scroll
     let scroll = gtk::ScrolledWindow::builder().vexpand(true).build();
@@ -476,7 +459,6 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     // Wire live fuzzy suggestions under the filter entry
     {
         let sug_bar = suggestions_bar.clone();
-        let sug_cache = Rc::clone(&suggest_cache);
         let f_entry = filter_entry.clone();
         let st_sug = store.clone();
         let act_sug = active_list_name.clone();
@@ -496,11 +478,24 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             if last_term.len() < 2 {
                 return;
             }
-            let cache_ref = sug_cache.borrow();
-            let hits = cache_ref.1.search(last_term, 10);
-            for eid in hits {
-                let Some(&idx) = cache_ref.2.get(&eid) else { continue };
-                let entity = &cache_ref.0[idx];
+            let clubs = state_sug.clubs();
+            let club_map = state_sug.club_map();
+            let players = state_sug.players();
+            let player_map = state_sug.player_map();
+            let staff = state_sug.staff();
+            let staff_map = state_sug.staff_map();
+
+            let mut matched: Vec<&Entity> = Vec::with_capacity(12);
+            for eid in state_sug.club_index().search(last_term, 4) {
+                if let Some(&i) = club_map.get(&eid) { matched.push(&clubs[i]); }
+            }
+            for eid in state_sug.player_index().search(last_term, 4) {
+                if let Some(&i) = player_map.get(&eid) { matched.push(&players[i]); }
+            }
+            for eid in state_sug.staff_index().search(last_term, 4) {
+                if let Some(&i) = staff_map.get(&eid) { matched.push(&staff[i]); }
+            }
+            for entity in matched {
                 let tag = match entity.kind {
                     EntityKind::Club => "CLUB",
                     EntityKind::Player => "PLR",

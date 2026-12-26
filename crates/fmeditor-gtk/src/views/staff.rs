@@ -8,9 +8,9 @@ use adw::prelude::*;
 use fmeditor_core::{
     backend::BackendMode,
     model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
-    search::{fold_ascii, SearchIndex},
+    search::fold_ascii,
 };
-use std::{cell::RefCell, collections::{BTreeMap, HashMap}, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 const STAFF_ATTRS: &[&str] = &[
     "attributes.coaching",
@@ -159,19 +159,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         }
     });
 
-    let init_staff = state.backend().list_entities(EntityKind::Staff).unwrap_or_default();
-    let init_idx = SearchIndex::build(&init_staff);
-    let init_map: HashMap<EntityId, usize> = init_staff.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
-    let staff_vec = Rc::new(RefCell::new(init_staff));
-    let search_index = Rc::new(RefCell::new(init_idx));
-    let id_to_idx = Rc::new(RefCell::new(init_map));
     let filtered_ids = Rc::new(RefCell::new(Vec::<EntityId>::new()));
     let selected_id = Rc::new(RefCell::new(None::<EntityId>));
 
     let render_list: Rc<dyn Fn()> = {
-        let staff_vec = Rc::clone(&staff_vec);
-        let search_index = Rc::clone(&search_index);
-        let id_to_idx = Rc::clone(&id_to_idx);
         let filtered_ids = Rc::clone(&filtered_ids);
         let list = list.clone();
         let search = search.clone();
@@ -186,12 +177,12 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             while let Some(child) = list.first_child() {
                 list.remove(&child);
             }
-            let staff_ref = staff_vec.borrow();
-            let map_ref = id_to_idx.borrow();
+            let staff_ref = state.staff();
+            let map_ref = state.staff_map();
             let mut ordered: Vec<EntityId> = if q.is_empty() {
                 staff_ref.iter().map(|s| s.id).collect()
             } else {
-                search_index.borrow().search(&q, 5_000)
+                state.staff_index().search(&q, 5_000)
             };
             if q.is_empty() {
                 ordered.sort_by(|a, b| {
@@ -299,10 +290,6 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         }
     });
 
-    let st_ref = state.clone();
-    let staff_ref = Rc::clone(&staff_vec);
-    let idx_ref = Rc::clone(&search_index);
-    let map_ref = Rc::clone(&id_to_idx);
     let rl_ref = Rc::clone(&render_list);
     let rd_ref = Rc::clone(&render_detail);
     let sel_ref = Rc::clone(&selected_id);
@@ -310,36 +297,18 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     state.on_refresh_kinds(
         vec![crate::ChangeKind::Entities, crate::ChangeKind::BackendSwapped],
         move || {
-        rtc_ref();
-        if let Ok(fresh) = st_ref.backend().list_entities(EntityKind::Staff) {
-            *idx_ref.borrow_mut() = SearchIndex::build(&fresh);
-            *map_ref.borrow_mut() = fresh.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
-            *staff_ref.borrow_mut() = fresh;
+            rtc_ref();
             rl_ref();
             if let Some(id) = *sel_ref.borrow() {
                 rd_ref(id);
             }
-        }
         },
     );
 
-    let st_entity = state.clone();
-    let staff_entity = Rc::clone(&staff_vec);
-    let map_entity = Rc::clone(&id_to_idx);
-    let idx_entity = Rc::clone(&search_index);
     let rl_entity = Rc::clone(&render_list);
     let rd_entity = Rc::clone(&render_detail);
     let sel_entity = Rc::clone(&selected_id);
     state.on_entity_updated(move |id| {
-        let Some(index) = map_entity.borrow().get(&id).copied() else { return };
-        let Ok(updated) = st_entity.backend().get_entity(id) else { return };
-        let mut entities = staff_entity.borrow_mut();
-        let name_changed = entities[index].name != updated.name;
-        entities[index] = updated;
-        drop(entities);
-        if name_changed {
-            *idx_entity.borrow_mut() = SearchIndex::build(&staff_entity.borrow());
-        }
         rl_entity();
         if *sel_entity.borrow() == Some(id) {
             rd_entity(id);

@@ -87,6 +87,13 @@ pub fn resolve_pointer_chain(pid: u32, base: u64, offsets: &[u64]) -> Result<u64
     address.checked_add(*last).ok_or(MemoryError::AddressOverflow)
 }
 
+pub fn trim_heap() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

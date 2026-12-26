@@ -55,7 +55,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         Rc::new(move || {
             syncing.set(true);
             let prev = league_combo.active_id();
-            let players = state.backend().list_entities(EntityKind::Player).unwrap_or_default();
+            let players = state.players();
             let leagues: Vec<String> = available_leagues(&players)
                 .into_iter()
                 .filter(|l| l != "Other Clubs")
@@ -198,10 +198,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             };
             let per_club = per_club_spin.value().round().max(1.0) as usize;
             let max_ca = max_ca_spin.value().round().clamp(1.0, 200.0) as u8;
-            let Ok(players) = state.backend().list_entities(EntityKind::Player) else {
-                status_note.set_text("Could not load players from active backend.");
-                return;
-            };
+            let players = state.players();
 
             let result = pick_balanced_players_for_league(&players, &league, per_club, true, Some(max_ca));
             let id_map: HashMap<EntityId, &Entity> = players.iter().map(|p| (p.id, p)).collect();

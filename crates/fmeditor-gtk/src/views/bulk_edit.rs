@@ -60,9 +60,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let pf_init = pfilter_bar.clone();
     let st_lg = state.clone();
     let refresh_pf_leagues = move || {
-        if let Ok(players) = st_lg.backend().list_entities(EntityKind::Player) {
-            pf_init.set_leagues(&fmeditor_core::leagues::available_leagues(&players));
-        }
+        pf_init.set_leagues(&fmeditor_core::leagues::available_leagues(&st_lg.players()));
     };
     refresh_pf_leagues();
     state.on_refresh_kinds(vec![crate::ChangeKind::BackendSwapped], refresh_pf_leagues);

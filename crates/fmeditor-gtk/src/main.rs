@@ -7,17 +7,58 @@ use fmeditor_core::{
     freeze::{FreezeManager, FreezeRule},
     journal::{default_journal_path, EditJournal, FieldChange, JournalBatch},
     mock::MockFm26Backend,
-    model::{EntityId, FieldPath, FieldValue},
+    model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
+    search::SearchIndex,
     target_list::{default_target_lists_path, TargetListStore},
     GameBackend,
 };
 use gtk::glib;
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     rc::Rc,
     sync::Arc,
 };
+
+/// Single shared read-only snapshot + search index pool across ALL GTK tabs.
+/// Prevents Players, Compare, Staff, Clubs, Templates, and Scout Drafts from
+/// each hoarding their own 300–400 MB clone of the live FM26 database.
+pub struct SharedEntityPool {
+    pub players: Arc<Vec<Entity>>,
+    pub staff: Arc<Vec<Entity>>,
+    pub clubs: Arc<Vec<Entity>>,
+    pub player_index: Arc<SearchIndex>,
+    pub staff_index: Arc<SearchIndex>,
+    pub club_index: Arc<SearchIndex>,
+    pub player_map: Arc<HashMap<EntityId, usize>>,
+    pub staff_map: Arc<HashMap<EntityId, usize>>,
+    pub club_map: Arc<HashMap<EntityId, usize>>,
+}
+
+impl SharedEntityPool {
+    fn from_backend(backend: &dyn GameBackend) -> Self {
+        let players = backend.list_entities_arc(EntityKind::Player).unwrap_or_default();
+        let staff = backend.list_entities_arc(EntityKind::Staff).unwrap_or_default();
+        let clubs = backend.list_entities_arc(EntityKind::Club).unwrap_or_default();
+        let player_index = Arc::new(SearchIndex::build(&players));
+        let staff_index = Arc::new(SearchIndex::build(&staff));
+        let club_index = Arc::new(SearchIndex::build(&clubs));
+        let player_map = Arc::new(players.iter().enumerate().map(|(i, e)| (e.id, i)).collect());
+        let staff_map = Arc::new(staff.iter().enumerate().map(|(i, e)| (e.id, i)).collect());
+        let club_map = Arc::new(clubs.iter().enumerate().map(|(i, e)| (e.id, i)).collect());
+        Self {
+            players,
+            staff,
+            clubs,
+            player_index,
+            staff_index,
+            club_index,
+            player_map,
+            staff_map,
+            club_map,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
@@ -32,6 +73,7 @@ pub enum ChangeKind {
 #[derive(Clone)]
 pub struct AppState {
     backend: Rc<RefCell<Arc<dyn GameBackend>>>,
+    entity_pool: Rc<RefCell<SharedEntityPool>>,
     pub journal: Rc<RefCell<EditJournal>>,
     pub freezes: Rc<RefCell<FreezeManager>>,
     pub target_lists: Rc<RefCell<TargetListStore>>,
@@ -53,8 +95,90 @@ impl AppState {
         Arc::clone(&self.backend.borrow())
     }
 
+    pub fn players(&self) -> Arc<Vec<Entity>> {
+        Arc::clone(&self.entity_pool.borrow().players)
+    }
+
+    pub fn staff(&self) -> Arc<Vec<Entity>> {
+        Arc::clone(&self.entity_pool.borrow().staff)
+    }
+
+    pub fn clubs(&self) -> Arc<Vec<Entity>> {
+        Arc::clone(&self.entity_pool.borrow().clubs)
+    }
+
+    pub fn player_index(&self) -> Arc<SearchIndex> {
+        Arc::clone(&self.entity_pool.borrow().player_index)
+    }
+
+    pub fn staff_index(&self) -> Arc<SearchIndex> {
+        Arc::clone(&self.entity_pool.borrow().staff_index)
+    }
+
+    pub fn club_index(&self) -> Arc<SearchIndex> {
+        Arc::clone(&self.entity_pool.borrow().club_index)
+    }
+
+    pub fn player_map(&self) -> Arc<HashMap<EntityId, usize>> {
+        Arc::clone(&self.entity_pool.borrow().player_map)
+    }
+
+    pub fn staff_map(&self) -> Arc<HashMap<EntityId, usize>> {
+        Arc::clone(&self.entity_pool.borrow().staff_map)
+    }
+
+    pub fn club_map(&self) -> Arc<HashMap<EntityId, usize>> {
+        Arc::clone(&self.entity_pool.borrow().club_map)
+    }
+
+    pub fn rebuild_entity_pool(&self) {
+        let new_pool = SharedEntityPool::from_backend(self.backend().as_ref());
+        *self.entity_pool.borrow_mut() = new_pool;
+        fmeditor_linux::memory::trim_heap();
+    }
+
+    pub fn refresh_pool_entity(&self, id: EntityId) {
+        let Ok(updated) = self.backend().get_entity(id) else {
+            return;
+        };
+        let mut pool = self.entity_pool.borrow_mut();
+        match updated.kind {
+            EntityKind::Player => {
+                if let Some(&idx) = pool.player_map.get(&id) {
+                    let list = Arc::make_mut(&mut pool.players);
+                    let name_changed = list[idx].name != updated.name;
+                    list[idx] = updated;
+                    if name_changed {
+                        pool.player_index = Arc::new(SearchIndex::build(&pool.players));
+                    }
+                }
+            }
+            EntityKind::Staff => {
+                if let Some(&idx) = pool.staff_map.get(&id) {
+                    let list = Arc::make_mut(&mut pool.staff);
+                    let name_changed = list[idx].name != updated.name;
+                    list[idx] = updated;
+                    if name_changed {
+                        pool.staff_index = Arc::new(SearchIndex::build(&pool.staff));
+                    }
+                }
+            }
+            EntityKind::Club => {
+                if let Some(&idx) = pool.club_map.get(&id) {
+                    let list = Arc::make_mut(&mut pool.clubs);
+                    let name_changed = list[idx].name != updated.name;
+                    list[idx] = updated;
+                    if name_changed {
+                        pool.club_index = Arc::new(SearchIndex::build(&pool.clubs));
+                    }
+                }
+            }
+        }
+    }
+
     pub fn set_backend(&self, new_backend: Arc<dyn GameBackend>, message: &str) {
         *self.backend.borrow_mut() = new_backend;
+        self.rebuild_entity_pool();
         self.notify_kind(ChangeKind::BackendSwapped, message);
     }
 
@@ -134,10 +258,12 @@ impl AppState {
     }
 
     pub fn notify_changed(&self, message: &str) {
+        self.rebuild_entity_pool();
         self.notify_kind(ChangeKind::Entities, message);
     }
 
     pub fn notify_entity_updated(&self, id: EntityId, message: &str) {
+        self.refresh_pool_entity(id);
         let hooks = self.entity_refresh_hooks.borrow().clone();
         for hook in hooks {
             hook(id);
@@ -480,6 +606,7 @@ fn build_ui(app: &adw::Application) {
     freeze_pill.add_css_class("led-freeze-idle");
 
     let initial_backend: Arc<dyn GameBackend> = Arc::new(MockFm26Backend::new());
+    let initial_pool = SharedEntityPool::from_backend(initial_backend.as_ref());
     let target_lists = default_target_lists_path()
         .and_then(|path| match TargetListStore::load(&path) {
             Ok(store) => Some(store),
@@ -491,6 +618,7 @@ fn build_ui(app: &adw::Application) {
         .unwrap_or_default();
     let state = AppState {
         backend: Rc::new(RefCell::new(initial_backend)),
+        entity_pool: Rc::new(RefCell::new(initial_pool)),
         journal: Rc::new(RefCell::new(journal)),
         freezes: Rc::new(RefCell::new(freezes)),
         target_lists: Rc::new(RefCell::new(target_lists)),

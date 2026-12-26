@@ -36,29 +36,16 @@ impl EditTemplate {
     pub fn from_json(input: &str) -> Result<Self, serde_json::Error> { serde_json::from_str(input) }
 
     pub fn apply_to(&self, entity: &Entity, vars: &[(&str, &str)]) -> Vec<(FieldPath, FieldValue)> {
-        if entity.kind != self.kind { return Vec::new(); }
-        self.rules.iter().filter_map(|rule| {
-            if let Some(position) = &rule.position_filter {
-                if entity.field(position).and_then(FieldValue::as_f64).unwrap_or_default() < 10.0 { return None; }
-            }
-            let current = entity.fields.get(&rule.field)?;
-            let value = replace_variables(&rule.value, vars);
-            let next = match rule.mode {
-                TemplateMode::Set if std::mem::discriminant(current) == std::mem::discriminant(&value) => {
-                    if let (Some(number), Some((min, max))) = (value.as_f64(), numeric_bounds(&rule.field)) {
-                        let bounded = number.clamp(min, max);
-                        value.with_numeric(bounded)?
-                    } else { value }
-                }
-                TemplateMode::Set if current.as_f64().is_some() => numeric(&rule.field, current, value_number(&value)?)?,
-                TemplateMode::Set => return None,
-                TemplateMode::Floor => numeric(&rule.field, current, value_number(&value)?.max(current.as_f64()?))?,
-                TemplateMode::Cap => numeric(&rule.field, current, value_number(&value)?.min(current.as_f64()?))?,
-                TemplateMode::Delta => numeric(&rule.field, current, current.as_f64()? + value_number(&value)?)?,
-                TemplateMode::Percent => numeric(&rule.field, current, current.as_f64()? * (1.0 + value_number(&value)? / 100.0))?,
-            };
-            Some((rule.field.clone(), next))
-        }).collect()
+        if entity.kind != self.kind {
+            return Vec::new();
+        }
+        self.rules
+            .iter()
+            .filter_map(|rule| match evaluate_rule(entity, rule, vars) {
+                RuleEval::Applied { new, .. } => Some((rule.field.clone(), new)),
+                RuleEval::FilteredOut | RuleEval::Missing | RuleEval::Incompatible(_) => None,
+            })
+            .collect()
     }
 
     pub fn preview(&self, entities: &[Entity], vars: &[(&str, &str)]) -> BulkDiffPreview {
@@ -68,74 +55,21 @@ impl EditTemplate {
                 continue;
             }
             for rule in &self.rules {
-                if let Some(position) = &rule.position_filter {
-                    if entity.field(position).and_then(FieldValue::as_f64).unwrap_or_default() < 10.0 {
-                        continue;
-                    }
-                }
-                let Some(old) = entity.fields.get(&rule.field).cloned() else {
-                    preview.warnings.push(format!("{}: missing {}", entity.name, rule.field));
-                    preview.entries.push(BulkDiffEntry {
-                        entity_id: entity.id,
-                        entity_name: entity.name.clone(),
-                        field: rule.field.clone(),
-                        old: None,
-                        new: None,
-                        status: DiffStatus::Skipped,
-                        warning: Some("field is absent".into()),
-                    });
-                    continue;
-                };
-                let value = replace_variables(&rule.value, vars);
-                let result = match rule.mode {
-                    TemplateMode::Set if std::mem::discriminant(&old) == std::mem::discriminant(&value) => {
-                        if let (Some(number), Some((min, max))) = (value.as_f64(), numeric_bounds(&rule.field)) {
-                            let bounded = number.clamp(min, max);
-                            value.with_numeric(bounded).map(|v| (v, bounded != number))
-                        } else {
-                            Some((value, false))
-                        }
-                    }
-                    TemplateMode::Set if old.as_f64().is_some() => value_number(&value).and_then(|n| {
-                        let bounded = numeric_bounds(&rule.field).map_or(n, |(min, max)| n.clamp(min, max));
-                        old.with_numeric(bounded).map(|v| (v, bounded != n))
-                    }),
-                    TemplateMode::Set => None,
-                    TemplateMode::Floor => old.as_f64().zip(value_number(&value)).and_then(|(c, v)| {
-                        let raw = v.max(c);
-                        let bounded = numeric_bounds(&rule.field).map_or(raw, |(min, max)| raw.clamp(min, max));
-                        old.with_numeric(bounded).map(|n| (n, bounded != raw))
-                    }),
-                    TemplateMode::Cap => old.as_f64().zip(value_number(&value)).and_then(|(c, v)| {
-                        let raw = v.min(c);
-                        let bounded = numeric_bounds(&rule.field).map_or(raw, |(min, max)| raw.clamp(min, max));
-                        old.with_numeric(bounded).map(|n| (n, bounded != raw))
-                    }),
-                    TemplateMode::Delta => old.as_f64().zip(value_number(&value)).and_then(|(c, v)| {
-                        let raw = c + v;
-                        let bounded = numeric_bounds(&rule.field).map_or(raw, |(min, max)| raw.clamp(min, max));
-                        old.with_numeric(bounded).map(|n| (n, bounded != raw))
-                    }),
-                    TemplateMode::Percent => old.as_f64().zip(value_number(&value)).and_then(|(c, v)| {
-                        let raw = c * (1.0 + v / 100.0);
-                        let bounded = numeric_bounds(&rule.field).map_or(raw, |(min, max)| raw.clamp(min, max));
-                        old.with_numeric(bounded).map(|n| (n, bounded != raw))
-                    }),
-                };
-                match result {
-                    Some((new, clamped)) => {
-                        let status = if new == old { DiffStatus::Unchanged } else if clamped { DiffStatus::Clamped } else { DiffStatus::Changed };
+                match evaluate_rule(entity, rule, vars) {
+                    RuleEval::FilteredOut => {}
+                    RuleEval::Missing => {
+                        preview.warnings.push(format!("{}: missing {}", entity.name, rule.field));
                         preview.entries.push(BulkDiffEntry {
                             entity_id: entity.id,
                             entity_name: entity.name.clone(),
                             field: rule.field.clone(),
-                            old: Some(old),
-                            new: Some(new),
-                            status,
-                            warning: None,
+                            old: None,
+                            new: None,
+                            status: DiffStatus::Skipped,
+                            warning: Some("field is absent".into()),
                         });
                     }
-                    None => {
+                    RuleEval::Incompatible(old) => {
                         preview.warnings.push(format!("{}: incompatible rule for {}", entity.name, rule.field));
                         preview.entries.push(BulkDiffEntry {
                             entity_id: entity.id,
@@ -145,6 +79,24 @@ impl EditTemplate {
                             new: None,
                             status: DiffStatus::Skipped,
                             warning: Some("incompatible rule".into()),
+                        });
+                    }
+                    RuleEval::Applied { old, new, clamped } => {
+                        let status = if new == old {
+                            DiffStatus::Unchanged
+                        } else if clamped {
+                            DiffStatus::Clamped
+                        } else {
+                            DiffStatus::Changed
+                        };
+                        preview.entries.push(BulkDiffEntry {
+                            entity_id: entity.id,
+                            entity_name: entity.name.clone(),
+                            field: rule.field.clone(),
+                            old: Some(old),
+                            new: Some(new),
+                            status,
+                            warning: None,
                         });
                     }
                 }
@@ -200,6 +152,70 @@ pub fn load_user_templates() -> Vec<(PathBuf, EditTemplate)> {
     loaded
 }
 
+enum RuleEval {
+    FilteredOut,
+    Missing,
+    Incompatible(FieldValue),
+    Applied {
+        old: FieldValue,
+        new: FieldValue,
+        clamped: bool,
+    },
+}
+
+/// Single source of truth for evaluating a template rule, shared by `apply_to` and `preview`
+/// so previewed diffs and committed edits can never diverge.
+fn evaluate_rule(entity: &Entity, rule: &TemplateRule, vars: &[(&str, &str)]) -> RuleEval {
+    if let Some(position) = &rule.position_filter {
+        if entity.field(position).and_then(FieldValue::as_f64).unwrap_or_default() < 10.0 {
+            return RuleEval::FilteredOut;
+        }
+    }
+    let Some(old) = entity.fields.get(&rule.field).cloned() else {
+        return RuleEval::Missing;
+    };
+    let value = replace_variables(&rule.value, vars);
+    let computed = match rule.mode {
+        TemplateMode::Set if std::mem::discriminant(&old) == std::mem::discriminant(&value) => {
+            if let (Some(number), Some((min, max))) = (value.as_f64(), numeric_bounds(&rule.field)) {
+                let bounded = number.clamp(min, max);
+                value.with_numeric(bounded).map(|v| (v, bounded != number))
+            } else {
+                Some((value, false))
+            }
+        }
+        TemplateMode::Set if old.as_f64().is_some() => {
+            value_number(&value).and_then(|raw| clamp_numeric(&rule.field, &old, raw))
+        }
+        TemplateMode::Set => None,
+        TemplateMode::Floor => old
+            .as_f64()
+            .zip(value_number(&value))
+            .and_then(|(c, v)| clamp_numeric(&rule.field, &old, v.max(c))),
+        TemplateMode::Cap => old
+            .as_f64()
+            .zip(value_number(&value))
+            .and_then(|(c, v)| clamp_numeric(&rule.field, &old, v.min(c))),
+        TemplateMode::Delta => old
+            .as_f64()
+            .zip(value_number(&value))
+            .and_then(|(c, v)| clamp_numeric(&rule.field, &old, c + v)),
+        TemplateMode::Percent => old
+            .as_f64()
+            .zip(value_number(&value))
+            .and_then(|(c, v)| clamp_numeric(&rule.field, &old, c * (1.0 + v / 100.0))),
+    };
+    match computed {
+        Some((new, clamped)) => RuleEval::Applied { old, new, clamped },
+        None => RuleEval::Incompatible(old),
+    }
+}
+
+fn clamp_numeric(path: &FieldPath, current: &FieldValue, raw: f64) -> Option<(FieldValue, bool)> {
+    let bounded = numeric_bounds(path).map_or(raw, |(min, max)| raw.clamp(min, max));
+    current.with_numeric(bounded).map(|v| (v, bounded != raw))
+}
+
 fn replace_variables(value: &FieldValue, vars: &[(&str, &str)]) -> FieldValue {
     match value {
         FieldValue::String(text) => {
@@ -215,17 +231,12 @@ fn value_number(value: &FieldValue) -> Option<f64> {
     value.as_f64().or_else(|| match value { FieldValue::String(value) => value.parse().ok(), _ => None })
 }
 
-fn numeric(path: &FieldPath, current: &FieldValue, value: f64) -> Option<FieldValue> {
-    let value = numeric_bounds(path).map_or(value, |(min, max)| value.clamp(min, max));
-    current.with_numeric(value)
-}
-
 pub fn capture_template_from_entity(entity: &Entity, fields: &[FieldPath], name: impl Into<String>) -> EditTemplate {
     EditTemplate {
         name: name.into(),
         kind: entity.kind,
         description: format!("Captured from {}", entity.name),
-        variables: vec!["amount".into(), "club_id".into(), "year".into()],
+        variables: Vec::new(),
         rules: fields.iter().filter_map(|path| entity.fields.get(path).map(|value| TemplateRule {
             field: path.clone(), mode: TemplateMode::Set, value: value.clone(), position_filter: None,
         })).collect(),
@@ -250,6 +261,53 @@ mod tests {
         let result = template.apply_to(&entity, &[("year", "2026")]);
         assert_eq!(result[0].1, FieldValue::U8(12));
         assert_eq!(result[1].1, FieldValue::String("2026".into()));
+    }
+
+    #[test]
+    fn apply_and_preview_match_across_all_modes_and_position_filters() {
+        let player = Entity {
+            id: EntityId(9),
+            kind: EntityKind::Player,
+            name: "Consistency".into(),
+            fields: [
+                (FieldPath::from("attributes.technical.finishing"), FieldValue::U8(16)),
+                (FieldPath::from("attributes.mental.composure"), FieldValue::U8(18)),
+                (FieldPath::from("attributes.physical.pace"), FieldValue::U8(10)),
+                (FieldPath::from("attributes.hidden.controversy"), FieldValue::U8(14)),
+                (FieldPath::from("position.striker"), FieldValue::U8(5)),
+                (FieldPath::from("position.centre_back"), FieldValue::U8(18)),
+            ]
+            .into(),
+        };
+        let tpl = EditTemplate {
+            name: "All modes".into(),
+            kind: EntityKind::Player,
+            description: String::new(),
+            variables: vec![],
+            rules: vec![
+                TemplateRule { field: FieldPath::from("attributes.technical.finishing"), mode: TemplateMode::Delta, value: FieldValue::U8(10), position_filter: None },
+                TemplateRule { field: FieldPath::from("attributes.mental.composure"), mode: TemplateMode::Floor, value: FieldValue::U8(15), position_filter: None },
+                TemplateRule { field: FieldPath::from("attributes.physical.pace"), mode: TemplateMode::Percent, value: FieldValue::F32(50.0), position_filter: None },
+                TemplateRule { field: FieldPath::from("attributes.hidden.controversy"), mode: TemplateMode::Cap, value: FieldValue::U8(6), position_filter: None },
+                TemplateRule { field: FieldPath::from("attributes.technical.heading"), mode: TemplateMode::Set, value: FieldValue::U8(15), position_filter: None },
+                TemplateRule { field: FieldPath::from("attributes.technical.dribbling"), mode: TemplateMode::Set, value: FieldValue::U8(20), position_filter: Some("position.striker".into()) },
+            ],
+        };
+        let applied = tpl.apply_to(&player, &[]);
+        let preview = tpl.preview(&[player.clone()], &[]);
+        let preview_applied: Vec<_> = preview
+            .entries
+            .iter()
+            .filter_map(|e| e.new.clone().map(|v| (e.field.clone(), v)))
+            .collect();
+        assert_eq!(applied, preview_applied);
+        assert!(preview.entries.iter().any(|e| e.field.as_str() == "attributes.technical.finishing" && e.status == DiffStatus::Clamped && e.new == Some(FieldValue::U8(20))));
+        assert!(preview.entries.iter().any(|e| e.field.as_str() == "attributes.mental.composure" && e.status == DiffStatus::Unchanged));
+        assert!(preview.entries.iter().any(|e| e.field.as_str() == "attributes.technical.heading" && e.status == DiffStatus::Skipped));
+        assert!(!preview.entries.iter().any(|e| e.field.as_str() == "attributes.technical.dribbling"));
+
+        let captured = capture_template_from_entity(&player, &[FieldPath::from("attributes.technical.finishing")], "Cap");
+        assert!(captured.variables.is_empty());
     }
 
     #[test]

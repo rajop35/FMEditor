@@ -1,6 +1,6 @@
 use crate::model::{Entity, EntityId, EntityKind, FieldPath, FieldValue};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +49,10 @@ pub trait GameBackend: Send + Sync {
     fn attachment(&self) -> Option<AttachmentInfo>;
     fn diagnostics(&self) -> Vec<Diagnostic>;
     fn list_entities(&self, kind: EntityKind) -> Result<Vec<Entity>, BackendError>;
+    /// Zero-copy shared view of entities when supported by the backend.
+    fn list_entities_arc(&self, kind: EntityKind) -> Result<Arc<Vec<Entity>>, BackendError> {
+        Ok(Arc::new(self.list_entities(kind)?))
+    }
     fn entity_count(&self, kind: EntityKind) -> usize {
         self.list_entities(kind).map(|entities| entities.len()).unwrap_or(0)
     }

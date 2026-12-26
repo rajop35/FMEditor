@@ -9,7 +9,6 @@ use fmeditor_core::{
     freeze::FreezeRule,
     leagues::{available_leagues, entity_league, has_live_leagues, is_first_division_club, league_first_division_cap},
     model::{numeric_bounds, Entity, EntityId, EntityKind, FieldPath, FieldValue},
-    search::SearchIndex,
 };
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet, HashMap}, rc::Rc};
 
@@ -194,19 +193,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     split_box.append(&detail_holder);
     page.append(&split_box);
 
-    let init_players = state.backend().list_entities(EntityKind::Player).unwrap_or_default();
-    let init_index = SearchIndex::build(&init_players);
-    let init_map: HashMap<EntityId, usize> = init_players.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
-    let all_players = Rc::new(RefCell::new(init_players));
-    let search_index = Rc::new(RefCell::new(init_index));
-    let id_to_idx = Rc::new(RefCell::new(init_map));
     let filtered_ids = Rc::new(RefCell::new(Vec::<EntityId>::new()));
     let selected_id = Rc::new(RefCell::new(None::<EntityId>));
 
     let render_list: Rc<dyn Fn()> = {
-        let all_players = Rc::clone(&all_players);
-        let search_index = Rc::clone(&search_index);
-        let id_to_idx = Rc::clone(&id_to_idx);
         let filtered_ids = Rc::clone(&filtered_ids);
         let list = list.clone();
         let list_scroll = list_scroll.clone();
@@ -228,12 +218,12 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             while let Some(child) = list.first_child() {
                 list.remove(&child);
             }
-            let players_ref = all_players.borrow();
-            let map_ref = id_to_idx.borrow();
+            let players_ref = state.players();
+            let map_ref = state.player_map();
             let mut ordered_ids: Vec<EntityId> = if query.is_empty() {
                 players_ref.iter().map(|p| p.id).collect()
             } else {
-                search_index.borrow().search(&query, 4_000)
+                state.player_index().search(&query, 4_000)
             };
             // Always sort displayed players by CA descending (tie-break PA descending) so top players stay on top.
             if query.is_empty() {
@@ -373,13 +363,13 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     };
 
     let rebuild_league_combo: Rc<dyn Fn()> = {
-        let all_players = Rc::clone(&all_players);
+        let state = state.clone();
         let league_combo = league_combo.clone();
         let syncing = Rc::clone(&syncing_leagues);
         Rc::new(move || {
             syncing.set(true);
             let prev = league_combo.active_id();
-            let leagues = available_leagues(&all_players.borrow());
+            let leagues = available_leagues(&state.players());
             league_combo.remove_all();
             league_combo.append(Some("__all__"), "ALL LEAGUES");
             for l in &leagues {
@@ -400,7 +390,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     // Populate Club dropdown from loaded players for the selected League, sorted by popularity (top-5 squad CA sum).
     let rebuild_club_combo: Rc<dyn Fn()> = {
-        let all_players = Rc::clone(&all_players);
+        let state = state.clone();
         let league_combo = league_combo.clone();
         let club_combo = club_combo.clone();
         let syncing = Rc::clone(&syncing_clubs);
@@ -408,7 +398,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             syncing.set(true);
             let prev = club_combo.active_id();
             let sel_league = league_combo.active_id().unwrap_or_else(|| "__all__".into());
-            let players_ref = all_players.borrow();
+            let players_ref = state.players();
             let live_mode = has_live_leagues(&players_ref);
             let mut club_cas: HashMap<String, Vec<f64>> = HashMap::new();
             for p in players_ref.iter() {
@@ -509,11 +499,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         }
     });
 
-    // Global refresh hook — eliminates stale snapshots across edits, bulk, templates, undo/redo!
-    let st_ref = state.clone();
-    let all_ref = Rc::clone(&all_players);
-    let idx_ref = Rc::clone(&search_index);
-    let map_ref = Rc::clone(&id_to_idx);
+    // Global refresh hook — reads directly from the single shared AppState EntityPool (zero cloning!).
     let rl_ref = Rc::clone(&render_list);
     let rd_ref = Rc::clone(&render_detail);
     let sel_ref = Rc::clone(&selected_id);
@@ -522,42 +508,19 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     state.on_refresh_kinds(
         vec![crate::ChangeKind::Entities, crate::ChangeKind::BackendSwapped],
         move || {
-        if let Ok(fresh) = st_ref.backend().list_entities(EntityKind::Player) {
-            *idx_ref.borrow_mut() = SearchIndex::build(&fresh);
-            *map_ref.borrow_mut() = fresh.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
-            *all_ref.borrow_mut() = fresh;
             rebuild_league_combo_backend();
             rebuild_club_combo_backend();
             rl_ref();
             if let Some(id) = *sel_ref.borrow() {
                 rd_ref(id);
             }
-        }
         },
     );
 
-    let st_entity = state.clone();
-    let all_entity = Rc::clone(&all_players);
-    let idx_entity = Rc::clone(&search_index);
     let rl_entity = Rc::clone(&render_list);
     let rd_entity = Rc::clone(&render_detail);
     let sel_entity = Rc::clone(&selected_id);
-    let map_entity = Rc::clone(&id_to_idx);
     state.on_entity_updated(move |id| {
-        let Some(index) = map_entity.borrow().get(&id).copied() else { return };
-        let Ok(updated) = st_entity.backend().get_entity(id) else { return };
-        let name_changed = {
-            let mut entities = all_entity.borrow_mut();
-            let name_changed = entities[index].name != updated.name;
-            entities[index] = updated;
-            name_changed
-        };
-        if name_changed {
-            *idx_entity.borrow_mut() = SearchIndex::build(&all_entity.borrow());
-        }
-        if name_changed {
-            rebuild_club_combo();
-        }
         rl_entity();
         if *sel_entity.borrow() == Some(id) {
             rd_entity(id);

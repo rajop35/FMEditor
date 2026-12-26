@@ -19,7 +19,7 @@ use fmeditor_core::{
 };
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::RwLock,
+    sync::{Arc, RwLock},
 };
 
 // FM26 2026-10 patch entity pointer-array RVAs relative to `game_plugin.dll` base.
@@ -262,9 +262,9 @@ impl LiveAddr {
 }
 
 struct LiveCache {
-    players: Vec<Entity>,
-    staff: Vec<Entity>,
-    clubs: Vec<Entity>,
+    players: Arc<Vec<Entity>>,
+    staff: Arc<Vec<Entity>>,
+    clubs: Arc<Vec<Entity>>,
     by_id: HashMap<EntityId, usize>,
     kind_by_id: HashMap<EntityId, EntityKind>,
     ptrs: HashMap<EntityId, LiveEntityPtrs>,
@@ -877,11 +877,21 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         remediation: None,
     });
 
+    drop(name_memo);
+    drop(comp_name_memo);
+    drop(club_name_by_ptr);
+    drop(club_league_by_ptr);
+    drop(team_club_memo);
+    // Return temporary loader arenas to the OS immediately.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+
     Ok((
         LiveCache {
-            players,
-            staff,
-            clubs,
+            players: Arc::new(players),
+            staff: Arc::new(staff),
+            clubs: Arc::new(clubs),
             by_id,
             kind_by_id,
             ptrs: ptrs_map,
@@ -950,9 +960,18 @@ impl GameBackend for Fm26LiveBackend {
     fn list_entities(&self, kind: EntityKind) -> Result<Vec<Entity>, BackendError> {
         let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
         Ok(match kind {
-            EntityKind::Player => cache.players.clone(),
-            EntityKind::Staff => cache.staff.clone(),
-            EntityKind::Club => cache.clubs.clone(),
+            EntityKind::Player => (*cache.players).clone(),
+            EntityKind::Staff => (*cache.staff).clone(),
+            EntityKind::Club => (*cache.clubs).clone(),
+        })
+    }
+
+    fn list_entities_arc(&self, kind: EntityKind) -> Result<Arc<Vec<Entity>>, BackendError> {
+        let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
+        Ok(match kind {
+            EntityKind::Player => Arc::clone(&cache.players),
+            EntityKind::Staff => Arc::clone(&cache.staff),
+            EntityKind::Club => Arc::clone(&cache.clubs),
         })
     }
 
@@ -1050,18 +1069,18 @@ impl GameBackend for Fm26LiveBackend {
             }
         }
 
-        // Phase 3: Update local cache so UI refreshes immediately.
+        // Phase 3: Update local cache so UI refreshes immediately (copy-on-write only if shared).
         let mut cache = self.cache.write().map_err(|e| BackendError::Other(e.to_string()))?;
         for (id, fp, _, _, _, new_val) in staged {
             let (Some(&kind), Some(&idx)) = (cache.kind_by_id.get(&id), cache.by_id.get(&id)) else {
                 continue;
             };
-            let slot = match kind {
-                EntityKind::Player => cache.players.get_mut(idx),
-                EntityKind::Staff => cache.staff.get_mut(idx),
-                EntityKind::Club => cache.clubs.get_mut(idx),
+            let list = match kind {
+                EntityKind::Player => Arc::make_mut(&mut cache.players),
+                EntityKind::Staff => Arc::make_mut(&mut cache.staff),
+                EntityKind::Club => Arc::make_mut(&mut cache.clubs),
             };
-            if let Some(entity) = slot {
+            if let Some(entity) = list.get_mut(idx) {
                 entity.fields.insert(fp, new_val);
             }
         }

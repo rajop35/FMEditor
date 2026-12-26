@@ -7,9 +7,8 @@ use adw::prelude::*;
 use fmeditor_core::{
     leagues::is_first_division_club,
     model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
-    search::SearchIndex,
 };
-use std::{cell::RefCell, collections::{BTreeMap, HashMap}, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 pub fn build(page: &gtk::Box, state: &AppState) {
     let search = gtk::SearchEntry::new();
@@ -49,19 +48,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     split_box.append(&detail_scroll);
     page.append(&split_box);
 
-    let init_clubs = state.backend().list_entities(EntityKind::Club).unwrap_or_default();
-    let init_idx = SearchIndex::build(&init_clubs);
-    let init_map: HashMap<EntityId, usize> = init_clubs.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
-    let clubs = Rc::new(RefCell::new(init_clubs));
-    let search_index = Rc::new(RefCell::new(init_idx));
-    let id_to_idx = Rc::new(RefCell::new(init_map));
     let filtered_ids = Rc::new(RefCell::new(Vec::<EntityId>::new()));
     let selected_id = Rc::new(RefCell::new(None::<EntityId>));
 
     let render_list: Rc<dyn Fn()> = {
-        let clubs = Rc::clone(&clubs);
-        let search_index = Rc::clone(&search_index);
-        let id_to_idx = Rc::clone(&id_to_idx);
         let filtered_ids = Rc::clone(&filtered_ids);
         let list = list.clone();
         let search = search.clone();
@@ -71,9 +61,9 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             while let Some(child) = list.first_child() {
                 list.remove(&child);
             }
-            let clubs_ref = clubs.borrow();
-            let map_ref = id_to_idx.borrow();
-            let ordered = search_index.borrow().search(&q, 500);
+            let clubs_ref = state.clubs();
+            let map_ref = state.club_map();
+            let ordered = state.club_index().search(&q, 500);
             let mut ids = Vec::with_capacity(250);
             for cid in ordered {
                 let Some(&idx) = map_ref.get(&cid) else { continue };
@@ -140,45 +130,23 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         }
     });
 
-    let st_ref = state.clone();
-    let clubs_ref = Rc::clone(&clubs);
-    let idx_ref = Rc::clone(&search_index);
-    let map_ref = Rc::clone(&id_to_idx);
     let rl_ref = Rc::clone(&render_list);
     let rd_ref = Rc::clone(&render_detail);
     let sel_ref = Rc::clone(&selected_id);
     state.on_refresh_kinds(
         vec![crate::ChangeKind::Entities, crate::ChangeKind::BackendSwapped],
         move || {
-        if let Ok(fresh) = st_ref.backend().list_entities(EntityKind::Club) {
-            *idx_ref.borrow_mut() = SearchIndex::build(&fresh);
-            *map_ref.borrow_mut() = fresh.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
-            *clubs_ref.borrow_mut() = fresh;
             rl_ref();
             if let Some(id) = *sel_ref.borrow() {
                 rd_ref(id);
             }
-        }
         },
     );
 
-    let st_entity = state.clone();
-    let clubs_entity = Rc::clone(&clubs);
-    let map_entity = Rc::clone(&id_to_idx);
-    let idx_entity = Rc::clone(&search_index);
     let rl_entity = Rc::clone(&render_list);
     let rd_entity = Rc::clone(&render_detail);
     let sel_entity = Rc::clone(&selected_id);
     state.on_entity_updated(move |id| {
-        let Some(index) = map_entity.borrow().get(&id).copied() else { return };
-        let Ok(updated) = st_entity.backend().get_entity(id) else { return };
-        let mut entities = clubs_entity.borrow_mut();
-        let name_changed = entities[index].name != updated.name;
-        entities[index] = updated;
-        drop(entities);
-        if name_changed {
-            *idx_entity.borrow_mut() = SearchIndex::build(&clubs_entity.borrow());
-        }
         rl_entity();
         if *sel_entity.borrow() == Some(id) {
             rd_entity(id);
