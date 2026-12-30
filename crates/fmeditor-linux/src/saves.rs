@@ -60,7 +60,7 @@ pub fn fingerprint_save(path: &Path) -> std::io::Result<(u64, String)> {
 
 const FMF_MAGIC: &[u8; 9] = b"\x02\x01fmf.\x08\x00\x00";
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
-const AUTO_GUARD_KEEP: usize = 5;
+const AUTO_GUARD_KEEP: usize = 3;
 
 /// Verifies that an FM26 `.fm` file is a complete FMF container rather than a truncated crash write:
 /// checks magic bytes, nonzero trailing index offset inside the file, and a zstd frame header at that offset.
@@ -251,7 +251,7 @@ fn auto_guard_backup_in(save: &SaveFileInfo, dir: &Path) -> anyhow::Result<Optio
     fs::copy(&save.path, &tmp)?;
     fs::rename(&tmp, &dest)?;
 
-    // Keep at most the newest 5 verified auto-guard backups so disk usage stays bounded.
+    // Keep at most the newest 3 verified auto-guard backups so disk usage stays bounded.
     // Remove any legacy/corrupt files in `auto-guard/` first so valid backups are never evicted for them.
     let mut existing_valid: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for entry in fs::read_dir(dir)?.flatten() {

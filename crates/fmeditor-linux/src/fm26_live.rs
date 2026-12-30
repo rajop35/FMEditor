@@ -93,9 +93,10 @@ fn looks_like_ptr_u64(v: u64) -> bool {
     valid_ptr(v)
 }
 
-/// Detects a canonical 64-bit Windows/Wine user-space pointer stored at `buf[off..off+8]`.
+/// Detects a live 64-bit Windows/Wine DLL/module/stack pointer stored at `buf[off..off+8]`.
 /// Specifically guards against misinterpreting the high 32 bits (`0x0000_6FFF` = `28671`)
-/// of a `game_plugin.dll` vtable/module pointer as a small positive `i32` club budget.
+/// of a `game_plugin.dll` vtable/module pointer as a small positive `i32` club budget,
+/// without falsely rejecting real clubs that have small wage budgets (`1..=32767`) or negative balances.
 fn looks_like_64bit_ptr_at(buf: &[u8], off: usize) -> bool {
     if buf.len() < off + 8 {
         return false;
@@ -103,12 +104,12 @@ fn looks_like_64bit_ptr_at(buf: &[u8], off: usize) -> bool {
     let lo = slice_u32(buf, off);
     let hi = slice_u32(buf, off + 4);
     let q = u64::from(lo) | (u64::from(hi) << 32);
-    if !valid_ptr(q) {
+    if !valid_ptr(q) || lo == 0 {
         return false;
     }
-    // Wine/Proton module pointers consistently sit in `0x6000..=0x7FFF` high dword;
-    // general heap/vtable pointers have non-zero 8-byte-aligned low dword.
-    (0x6000..=0x7FFF).contains(&hi) || (lo != 0 && (lo & 0x7) == 0 && (0x0001..=0x7FFF).contains(&hi))
+    // Wine/Proton 64-bit DLL/module & stack pointers sit in `0x6000..=0x7FFF` high dword
+    // (including `0x6FFF` = `28671`, observed on reserve/B clubs right before crashes).
+    (0x6000..=0x7FFF).contains(&hi)
 }
 
 fn is_valid_club_bgt_buf(bbuf: &[u8], uid: u32) -> bool {
@@ -124,13 +125,11 @@ fn is_valid_club_bgt_buf(bbuf: &[u8], uid: u32) -> bool {
     let tb = slice_i32(bbuf, 0x04);
     let tr = slice_i32(bbuf, 0x08);
     let wb = slice_i32(bbuf, 0x0C);
-    // Reject bogus high-dword pointer fragments (e.g. 0x6FFF = 28671) and non-budget sentinel values.
-    tb >= 0
-        && tb <= 2_000_000_000
-        && tr >= -1_000_000_000
-        && tr <= 2_000_000_000
-        && wb > 0
-        && wb <= 50_000_000
+    // Allow negative transfer budgets/remaining (clubs in debt / negative balance) and large wage budgets,
+    // while rejecting non-budget sentinel structs (observed `wb == uid + 1` or pointer fragments like `0x6FFF`).
+    (-2_000_000_000..=2_000_000_000).contains(&tb)
+        && (-2_000_000_000..=2_000_000_000).contains(&tr)
+        && (0..=500_000_000).contains(&wb)
         && wb as u32 != uid.saturating_add(1)
 }
 
@@ -1697,6 +1696,17 @@ mod tests {
         let mut bogus_fin = [0u8; 0x50];
         bogus_fin[0x14..0x1C].copy_from_slice(&0x0000_6FFF_D757_2000u64.to_le_bytes());
         assert!(!is_valid_club_fin_buf(&bogus_fin));
+
+        // Club in debt (negative balance / negative transfer budget) with small wage budget must pass.
+        let mut debt_fin = [0u8; 0x50];
+        debt_fin[0x14..0x18].copy_from_slice(&(-125_000_000i32).to_le_bytes());
+        assert!(is_valid_club_fin_buf(&debt_fin));
+        let mut debt_bgt = [0u8; 0x14];
+        debt_bgt[0x00..0x04].copy_from_slice(&0u32.to_le_bytes());
+        debt_bgt[0x04..0x08].copy_from_slice(&(-5_000_000i32).to_le_bytes());
+        debt_bgt[0x08..0x0C].copy_from_slice(&(-8_000_000i32).to_le_bytes());
+        debt_bgt[0x0C..0x10].copy_from_slice(&15_000i32.to_le_bytes());
+        assert!(is_valid_club_bgt_buf(&debt_bgt, 1708));
     }
 
     #[test]
