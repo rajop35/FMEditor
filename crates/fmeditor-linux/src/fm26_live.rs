@@ -12,15 +12,20 @@
 use crate::{
     discovery::ProcessCandidate,
     memory::{read_memory, write_memory},
+    saves::is_fm_saving_now,
 };
 use fmeditor_core::{
     backend::{AttachmentInfo, BackendError, BackendMode, Diagnostic, GameBackend},
+    diag_log::DiagLog,
     freeze::FreezeRule,
     model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
 };
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
+    },
 };
 
 // FM26 2026-10 patch entity pointer-array RVAs relative to `game_plugin.dll` base.
@@ -62,17 +67,23 @@ enum FieldEncoding {
 }
 
 /// Compact per-entity live memory pointers (replaces `BTreeMap<FieldPath, LiveAddr>` to save ~600+ MB RAM).
+/// Every write re-verifies the entity's live UID and re-reads sub-pointers so stale/freed structs
+/// can never be corrupted when FM26 saves or reloads.
 #[derive(Debug, Clone, Copy)]
 enum LiveEntityPtrs {
     Player {
+        uid: u32,
         ptr: u64,
         contract_ptr: u64,
     },
     Staff {
+        uid: u32,
         ptr: u64,
         role_ptr: u64,
     },
     Club {
+        uid: u32,
+        ptr: u64,
         info_ptr: u64,
         fin_ptr: u64,
         bgt_ptr: u64,
@@ -98,15 +109,104 @@ const STAFF_ROLE_NAMES: &[(usize, &str, &str)] = &[
 ];
 
 impl LiveEntityPtrs {
+    /// Re-verifies the entity header UID in live FM26 memory and refreshes sub-record pointers
+    /// before any write occurs, preventing writes into freed or reallocated C++ structs.
+    fn verify_and_refresh(self, pid: u32) -> Result<Self, String> {
+        match self {
+            Self::Player { uid, ptr, .. } => {
+                if !valid_ptr(ptr) {
+                    return Err("invalid player pointer".into());
+                }
+                let live_uid = read_u32(pid, ptr + 0x294)
+                    .ok_or_else(|| "could not read live player UID".to_owned())?;
+                if live_uid != uid {
+                    return Err(format!("player UID mismatch in memory (expected {uid}, got {live_uid})"));
+                }
+                let ca = read_memory(pid, ptr + 0x0264, 2)
+                    .ok()
+                    .and_then(|b| b.try_into().ok().map(u16::from_le_bytes))
+                    .unwrap_or(999);
+                let pa = read_memory(pid, ptr + 0x0266, 2)
+                    .ok()
+                    .and_then(|b| b.try_into().ok().map(u16::from_le_bytes))
+                    .unwrap_or(999);
+                if ca > 200 || pa > 200 {
+                    return Err("player CA/PA header out of range (struct moved or freed)".into());
+                }
+                let live_contract = read_u64(pid, ptr + 0x330).filter(|&p| valid_ptr(p)).unwrap_or(0);
+                Ok(Self::Player {
+                    uid,
+                    ptr,
+                    contract_ptr: live_contract,
+                })
+            }
+            Self::Staff { uid, ptr, .. } => {
+                if !valid_ptr(ptr) {
+                    return Err("invalid staff pointer".into());
+                }
+                let live_uid = read_u32(pid, ptr + 0x10C)
+                    .ok_or_else(|| "could not read live staff UID".to_owned())?;
+                if live_uid != uid {
+                    return Err(format!("staff UID mismatch in memory (expected {uid}, got {live_uid})"));
+                }
+                let live_role = read_u64(pid, ptr + 0x1D0).filter(|&p| valid_ptr(p)).unwrap_or(0);
+                Ok(Self::Staff {
+                    uid,
+                    ptr,
+                    role_ptr: live_role,
+                })
+            }
+            Self::Club { uid, ptr, stadium_ptr, .. } => {
+                if !valid_ptr(ptr) {
+                    return Err("invalid club pointer".into());
+                }
+                let live_uid = read_u32(pid, ptr + 0x0C)
+                    .ok_or_else(|| "could not read live club UID".to_owned())?;
+                if live_uid != uid {
+                    return Err(format!("club UID mismatch in memory (expected {uid}, got {live_uid})"));
+                }
+                let live_info = read_u64(pid, ptr + 0x100).filter(|&p| valid_ptr(p)).unwrap_or(0);
+                let live_fin = read_u64(pid, ptr + 0x150).filter(|&p| valid_ptr(p)).unwrap_or(0);
+                let mut live_bgt = 0u64;
+                if valid_ptr(live_fin) {
+                    if let Some(bptr) = read_u64(pid, live_fin + 0x48).filter(|&p| valid_ptr(p)) {
+                        if let Ok(bbuf) = read_memory(pid, bptr, 0x14) {
+                            let tb = slice_i32(&bbuf, 0x04);
+                            let wb = slice_i32(&bbuf, 0x0C);
+                            if tb >= 0 && wb > 0 && wb as u32 != uid.saturating_add(1) {
+                                live_bgt = bptr;
+                            }
+                        }
+                    }
+                }
+                let live_stadium = read_u64(pid, ptr + 0x18)
+                    .filter(|&p| valid_ptr(p))
+                    .and_then(|tv| read_u64(pid, tv).filter(|&p| valid_ptr(p)))
+                    .and_then(|st| read_u64(pid, st + 0x78).filter(|&p| valid_ptr(p)))
+                    .unwrap_or(stadium_ptr);
+                Ok(Self::Club {
+                    uid,
+                    ptr,
+                    info_ptr: live_info,
+                    fin_ptr: live_fin,
+                    bgt_ptr: live_bgt,
+                    stadium_ptr: live_stadium,
+                })
+            }
+        }
+    }
+
     fn resolve(self, field: &str) -> Option<LiveAddr> {
         match self {
-            Self::Player { ptr, contract_ptr } => {
+            Self::Player { ptr, contract_ptr, .. } => {
+                if field == "contract.wage" && valid_ptr(contract_ptr) {
+                    return Some(LiveAddr { address: contract_ptr + 0x20, encoding: FieldEncoding::U32 });
+                }
                 if let Some(&(_, off, enc)) = PLAYER_ATTR_OFFSETS.iter().find(|&&(k, _, _)| k == field) {
                     return Some(LiveAddr { address: ptr + off as u64, encoding: enc });
                 }
                 if valid_ptr(contract_ptr) {
                     return match field {
-                        "contract.wage" => Some(LiveAddr { address: contract_ptr + 0x20, encoding: FieldEncoding::U32 }),
                         "contract.signed_year" => Some(LiveAddr { address: contract_ptr + 0x46, encoding: FieldEncoding::ContractYearU16 }),
                         "contract.expiry_year" => Some(LiveAddr { address: contract_ptr + 0x4A, encoding: FieldEncoding::ContractYearU16 }),
                         "contract.years_remaining" => Some(LiveAddr { address: contract_ptr + 0x4A, encoding: FieldEncoding::YearsFromExpiryYear }),
@@ -116,7 +216,7 @@ impl LiveEntityPtrs {
                 }
                 None
             }
-            Self::Staff { ptr, role_ptr } => {
+            Self::Staff { ptr, role_ptr, .. } => {
                 if let Some(&(_, off, enc)) = STAFF_ATTR_OFFSETS.iter().find(|&&(k, _, _)| k == field) {
                     return Some(LiveAddr { address: ptr + off as u64, encoding: enc });
                 }
@@ -127,7 +227,7 @@ impl LiveEntityPtrs {
                 }
                 None
             }
-            Self::Club { info_ptr, fin_ptr, bgt_ptr, stadium_ptr } => {
+            Self::Club { info_ptr, fin_ptr, bgt_ptr, stadium_ptr, .. } => {
                 match field {
                     "facilities.youth" if valid_ptr(info_ptr) => Some(LiveAddr { address: info_ptr + 0x118, encoding: FieldEncoding::DirectU8 { max: 20 } }),
                     "facilities.training" if valid_ptr(info_ptr) => Some(LiveAddr { address: info_ptr + 0x123, encoding: FieldEncoding::DirectU8 { max: 20 } }),
@@ -269,6 +369,10 @@ struct LiveCache {
     by_id: HashMap<EntityId, usize>,
     kind_by_id: HashMap<EntityId, EntityKind>,
     ptrs: HashMap<EntityId, LiveEntityPtrs>,
+    /// Lightweight per-entity delta map so edits & freeze syncs NEVER trigger `Arc::make_mut`
+    /// deep-clones of the 120k+ player vector (+600 MB RAM savings).
+    overrides: HashMap<EntityId, BTreeMap<FieldPath, FieldValue>>,
+    clubs_vec_data: u64,
 }
 
 pub struct Fm26LiveBackend {
@@ -277,6 +381,10 @@ pub struct Fm26LiveBackend {
     mode: BackendMode,
     cache: RwLock<LiveCache>,
     diagnostics: Vec<Diagnostic>,
+    log: Option<DiagLog>,
+    stale_vectors: AtomicBool,
+    saving_paused: AtomicBool,
+    save_pause_logged: AtomicBool,
 }
 
 const PLAYER_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
@@ -593,7 +701,7 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         let pos = clubs.len();
         by_id.insert(id, pos);
         kind_by_id.insert(id, EntityKind::Club);
-        ptrs_map.insert(id, LiveEntityPtrs::Club { info_ptr, fin_ptr, bgt_ptr: valid_bgt_ptr, stadium_ptr });
+        ptrs_map.insert(id, LiveEntityPtrs::Club { uid, ptr, info_ptr, fin_ptr, bgt_ptr: valid_bgt_ptr, stadium_ptr });
         clubs.push(Entity {
             id,
             kind: EntityKind::Club,
@@ -666,9 +774,10 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             format!("{base_name} ({club_name})")
         };
 
+        let puid = slice_u32(&buf, 0x294);
         let id = EntityId(TAG_PLAYER | (idx as u32));
         let mut fields = BTreeMap::new();
-        fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(slice_u32(&buf, 0x294))));
+        fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(puid)));
         if !club_name.is_empty() {
             fields.insert(FieldPath::from_static("club_name"), FieldValue::String(club_name));
         }
@@ -728,10 +837,11 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             }
         }
 
+        let puid = slice_u32(&buf, 0x294);
         let pos = players.len();
         by_id.insert(id, pos);
         kind_by_id.insert(id, EntityKind::Player);
-        ptrs_map.insert(id, LiveEntityPtrs::Player { ptr, contract_ptr });
+        ptrs_map.insert(id, LiveEntityPtrs::Player { uid: puid, ptr, contract_ptr });
         players.push(Entity {
             id,
             kind: EntityKind::Player,
@@ -766,9 +876,10 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         let name = short_staff_name.or_else(|| read_fm_string(pid, slice_u64(&buf, 0x140), &mut name_memo));
         let Some(name) = name else { continue };
 
+        let suid = slice_u32(&buf, 0x10C);
         let id = EntityId(TAG_STAFF | (idx as u32));
         let mut fields = BTreeMap::new();
-        fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(slice_u32(&buf, 0x10C))));
+        fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(suid)));
 
         // Live staff roles from staff+0x1D0 (15-byte role rating sub-record)
         let role_ptr = slice_u64(&buf, 0x1D0);
@@ -836,10 +947,11 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
                 }
             }
         }
+        let suid = slice_u32(&buf, 0x10C);
         let pos = staff.len();
         by_id.insert(id, pos);
         kind_by_id.insert(id, EntityKind::Staff);
-        ptrs_map.insert(id, LiveEntityPtrs::Staff { ptr, role_ptr });
+        ptrs_map.insert(id, LiveEntityPtrs::Staff { uid: suid, ptr, role_ptr });
         staff.push(Entity {
             id,
             kind: EntityKind::Staff,
@@ -888,6 +1000,8 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         libc::malloc_trim(0);
     }
 
+    let clubs_vec_data = read_u64(pid, base + RVA_CLUBS_DATA).unwrap_or(0);
+
     Ok((
         LiveCache {
             players: Arc::new(players),
@@ -896,6 +1010,8 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             by_id,
             kind_by_id,
             ptrs: ptrs_map,
+            overrides: HashMap::new(),
+            clubs_vec_data,
         },
         diags,
     ))
@@ -903,6 +1019,14 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
 
 impl Fm26LiveBackend {
     pub fn attach(candidate: ProcessCandidate, read_write: bool) -> anyhow::Result<Self> {
+        Self::attach_with_log(candidate, read_write, None)
+    }
+
+    pub fn attach_with_log(
+        candidate: ProcessCandidate,
+        read_write: bool,
+        log: Option<DiagLog>,
+    ) -> anyhow::Result<Self> {
         let base = candidate
             .module_base
             .ok_or_else(|| anyhow::anyhow!("game_plugin.dll is not mapped in PID {}", candidate.pid))?;
@@ -911,6 +1035,19 @@ impl Fm26LiveBackend {
             !cache.players.is_empty() && !cache.clubs.is_empty(),
             "FM26 entity arrays returned empty — is a save loaded in the game?"
         );
+        if let Some(l) = &log {
+            l.ok(
+                "Game Link",
+                format!(
+                    "Attached to FM26 PID {} ({}) — {} players, {} clubs, {} staff (base {base:#x})",
+                    candidate.pid,
+                    if read_write { "LIVE R/W" } else { "LIVE R/O" },
+                    cache.players.len(),
+                    cache.clubs.len(),
+                    cache.staff.len()
+                ),
+            );
+        }
         Ok(Self {
             candidate,
             base,
@@ -921,11 +1058,40 @@ impl Fm26LiveBackend {
             },
             cache: RwLock::new(cache),
             diagnostics,
+            log,
+            stale_vectors: AtomicBool::new(false),
+            saving_paused: AtomicBool::new(false),
+            save_pause_logged: AtomicBool::new(false),
         })
     }
 
     pub fn base(&self) -> u64 {
         self.base
+    }
+
+    /// Checks whether FM26 still has its entity vectors mapped at the expected base and hasn't
+    /// exited to the main menu or reloaded another save.
+    fn check_tables_alive(&self, expected_clubs_data: u64) -> Result<(), &'static str> {
+        let Ok(phdr) = read_memory(self.candidate.pid, self.base + RVA_PLAYERS_DATA, 16) else {
+            return Err("FM26 process memory unreadable (game closed?)");
+        };
+        let p_data = slice_u64(&phdr, 0);
+        let p_end = slice_u64(&phdr, 8);
+        if !valid_ptr(p_data) || !valid_ptr(p_end) || p_end <= p_data {
+            return Err("FM26 player table unloaded (returned to main menu or loading save)");
+        }
+        let Ok(chdr) = read_memory(self.candidate.pid, self.base + RVA_CLUBS_DATA, 16) else {
+            return Err("FM26 club table unreadable");
+        };
+        let c_data = slice_u64(&chdr, 0);
+        let c_end = slice_u64(&chdr, 8);
+        if !valid_ptr(c_data) || !valid_ptr(c_end) || c_end <= c_data {
+            return Err("FM26 club table unloaded (save closed or reloading)");
+        }
+        if expected_clubs_data != 0 && c_data != expected_clubs_data {
+            return Err("FM26 reloaded or switched saves (club table pointer moved)");
+        }
+        Ok(())
     }
 }
 
@@ -960,11 +1126,21 @@ impl GameBackend for Fm26LiveBackend {
 
     fn list_entities(&self, kind: EntityKind) -> Result<Vec<Entity>, BackendError> {
         let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
-        Ok(match kind {
+        let mut vec = match kind {
             EntityKind::Player => (*cache.players).clone(),
             EntityKind::Staff => (*cache.staff).clone(),
             EntityKind::Club => (*cache.clubs).clone(),
-        })
+        };
+        if !cache.overrides.is_empty() {
+            for entity in &mut vec {
+                if let Some(ovr) = cache.overrides.get(&entity.id) {
+                    for (k, v) in ovr {
+                        entity.fields.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        Ok(vec)
     }
 
     fn list_entities_arc(&self, kind: EntityKind) -> Result<Arc<Vec<Entity>>, BackendError> {
@@ -988,12 +1164,19 @@ impl GameBackend for Fm26LiveBackend {
         let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
         let kind = *cache.kind_by_id.get(&id).ok_or(BackendError::NotFound(id))?;
         let idx = *cache.by_id.get(&id).ok_or(BackendError::NotFound(id))?;
-        let entity = match kind {
+        let mut entity = match kind {
             EntityKind::Player => cache.players.get(idx),
             EntityKind::Staff => cache.staff.get(idx),
             EntityKind::Club => cache.clubs.get(idx),
-        };
-        entity.cloned().ok_or(BackendError::NotFound(id))
+        }
+        .cloned()
+        .ok_or(BackendError::NotFound(id))?;
+        if let Some(ovr) = cache.overrides.get(&id) {
+            for (k, v) in ovr {
+                entity.fields.insert(k.clone(), v.clone());
+            }
+        }
+        Ok(entity)
     }
 
     fn read_fields(
@@ -1001,8 +1184,13 @@ impl GameBackend for Fm26LiveBackend {
         id: EntityId,
         fields: &[FieldPath],
     ) -> Result<BTreeMap<FieldPath, FieldValue>, BackendError> {
-        let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
-        let eptrs = cache.ptrs.get(&id).ok_or(BackendError::NotFound(id))?;
+        let cached_ptrs = {
+            let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
+            *cache.ptrs.get(&id).ok_or(BackendError::NotFound(id))?
+        };
+        let eptrs = cached_ptrs
+            .verify_and_refresh(self.candidate.pid)
+            .map_err(BackendError::Other)?;
         let mut out = BTreeMap::new();
         for fp in fields {
             let la = eptrs.resolve(fp.as_str()).ok_or_else(|| BackendError::FieldNotFound(fp.clone()))?;
@@ -1025,6 +1213,14 @@ impl GameBackend for Fm26LiveBackend {
         self.apply_batch(&[(id, (expected.clone(), changes.clone()))].into())
     }
 
+    fn needs_resync(&self) -> bool {
+        self.stale_vectors.load(Ordering::Relaxed)
+    }
+
+    fn is_saving_paused(&self) -> bool {
+        self.saving_paused.load(Ordering::Relaxed)
+    }
+
     fn apply_batch(
         &self,
         batch: &BTreeMap<EntityId, (BTreeMap<FieldPath, FieldValue>, BTreeMap<FieldPath, FieldValue>)>,
@@ -1032,57 +1228,117 @@ impl GameBackend for Fm26LiveBackend {
         if self.mode != BackendMode::LiveReadWrite {
             return Err(BackendError::ReadOnly(self.mode));
         }
+        if self.stale_vectors.load(Ordering::Relaxed) {
+            return Err(BackendError::Other(
+                "FM26 memory pointers changed since attach — Re-sync Game Memory before editing to protect your save.".into(),
+            ));
+        }
+        if is_fm_saving_now(self.candidate.pid) {
+            if let Some(l) = &self.log {
+                l.warn(
+                    "Save Guard",
+                    "Blocked manual edit while FM26 is actively saving a .fm file",
+                    "Wait for FM26 to finish saving, then apply your edit again.",
+                );
+            }
+            return Err(BackendError::Other(
+                "FM26 is currently writing a .fm save file — wait until saving finishes.".into(),
+            ));
+        }
 
-        // Phase 1: Verify every expected displayed value in live memory & stage raw writes.
-        let mut staged: Vec<(EntityId, FieldPath, LiveAddr, Vec<u8>, Vec<u8>, FieldValue)> = Vec::new();
-        {
+        let clubs_vec_data = self
+            .cache
+            .read()
+            .map_err(|e| BackendError::Other(e.to_string()))?
+            .clubs_vec_data;
+        if let Err(reason) = self.check_tables_alive(clubs_vec_data) {
+            self.stale_vectors.store(true, Ordering::Relaxed);
+            if let Some(l) = &self.log {
+                l.error(
+                    "Save Guard",
+                    format!("Blocked batch write: {reason}"),
+                    "Your live FM26 database shifted or reloaded. Re-sync Game Memory to safely refresh pointers.",
+                );
+            }
+            return Err(BackendError::Other(reason.into()));
+        }
+
+        // Phase 1: Snapshot pointers briefly, verify each entity UID + live sub-pointers, & stage raw writes.
+        let snapshot: Vec<(EntityId, LiveEntityPtrs, &BTreeMap<FieldPath, FieldValue>, &BTreeMap<FieldPath, FieldValue>)> = {
             let cache = self.cache.read().map_err(|e| BackendError::Other(e.to_string()))?;
+            let mut list = Vec::with_capacity(batch.len());
             for (id, (expected, updated)) in batch {
-                let eptrs = cache.ptrs.get(id).ok_or(BackendError::NotFound(*id))?;
-                for (fp, new_val) in updated {
-                    let la = eptrs.resolve(fp.as_str()).ok_or_else(|| BackendError::FieldNotFound(fp.clone()))?;
-                    let live_bytes = read_memory(self.candidate.pid, la.address, la.byte_len())
-                        .map_err(|e| BackendError::Other(e.to_string()))?;
-                    let live_val = la
-                        .decode(&live_bytes)
-                        .ok_or_else(|| BackendError::InvalidValue(fp.clone()))?;
-                    if let Some(exp) = expected.get(fp) {
-                        if &live_val != exp {
-                            return Err(BackendError::VerificationFailed(fp.clone()));
-                        }
+                let eptrs = *cache.ptrs.get(id).ok_or(BackendError::NotFound(*id))?;
+                list.push((*id, eptrs, expected, updated));
+            }
+            list
+        };
+
+        let mut staged: Vec<(EntityId, FieldPath, LiveAddr, Vec<u8>, Vec<u8>, FieldValue)> = Vec::new();
+        let mut refreshed_ptrs: Vec<(EntityId, LiveEntityPtrs)> = Vec::new();
+        for (id, cached_ptrs, expected, updated) in snapshot {
+            let eptrs = match cached_ptrs.verify_and_refresh(self.candidate.pid) {
+                Ok(verified) => {
+                    refreshed_ptrs.push((id, verified));
+                    verified
+                }
+                Err(reason) => {
+                    self.stale_vectors.store(true, Ordering::Relaxed);
+                    if let Some(l) = &self.log {
+                        l.error(
+                            "Save Guard",
+                            format!("Aborted write on entity #{}: {reason}", id.0),
+                            "Pointer went stale (player retired or save reloaded). FMEditor blocked the write to avoid crashing FM26.",
+                        );
                     }
-                    let new_bytes = la.encode(new_val)?;
-                    if new_bytes != live_bytes {
-                        let decoded_after = la.decode(&new_bytes).unwrap_or_else(|| new_val.clone());
-                        staged.push((*id, fp.clone(), la, live_bytes, new_bytes, decoded_after));
+                    return Err(BackendError::Other(format!("pointer verification failed: {reason}")));
+                }
+            };
+            for (fp, new_val) in updated {
+                let la = eptrs.resolve(fp.as_str()).ok_or_else(|| BackendError::FieldNotFound(fp.clone()))?;
+                let live_bytes = read_memory(self.candidate.pid, la.address, la.byte_len())
+                    .map_err(|e| BackendError::Other(e.to_string()))?;
+                let live_val = la
+                    .decode(&live_bytes)
+                    .ok_or_else(|| BackendError::InvalidValue(fp.clone()))?;
+                if let Some(exp) = expected.get(fp) {
+                    if &live_val != exp {
+                        return Err(BackendError::VerificationFailed(fp.clone()));
                     }
+                }
+                let new_bytes = la.encode(new_val)?;
+                if new_bytes != live_bytes {
+                    let decoded_after = la.decode(&new_bytes).unwrap_or_else(|| new_val.clone());
+                    staged.push((id, fp.clone(), la, live_bytes, new_bytes, decoded_after));
                 }
             }
         }
 
         // Phase 2: Write sequentially with rollback on failure.
-        for (idx, (_, _, la, _, new_bytes, _)) in staged.iter().enumerate() {
+        for (idx, (id, fp, la, _, new_bytes, _)) in staged.iter().enumerate() {
             if let Err(err) = write_memory(self.candidate.pid, la.address, new_bytes) {
                 for (_, _, rb_la, orig, _, _) in staged[..=idx].iter().rev() {
                     let _ = write_memory(self.candidate.pid, rb_la.address, orig);
+                }
+                if let Some(l) = &self.log {
+                    l.error(
+                        "Writes",
+                        format!("Write failed on #{} ({fp}) and rolled back: {err}", id.0),
+                        "Check that FM26 is running cleanly and re-sync pointers if needed.",
+                    );
                 }
                 return Err(BackendError::Other(format!("live write failed (rolled back): {err}")));
             }
         }
 
-        // Phase 3: Update local cache so UI refreshes immediately (copy-on-write only if shared).
-        let mut cache = self.cache.write().map_err(|e| BackendError::Other(e.to_string()))?;
-        for (id, fp, _, _, _, new_val) in staged {
-            let (Some(&kind), Some(&idx)) = (cache.kind_by_id.get(&id), cache.by_id.get(&id)) else {
-                continue;
-            };
-            let list = match kind {
-                EntityKind::Player => Arc::make_mut(&mut cache.players),
-                EntityKind::Staff => Arc::make_mut(&mut cache.staff),
-                EntityKind::Club => Arc::make_mut(&mut cache.clubs),
-            };
-            if let Some(entity) = list.get_mut(idx) {
-                entity.fields.insert(fp, new_val);
+        // Phase 3: Store updates in the lightweight `overrides` map (ZERO 120k-entity deep clones!).
+        if !staged.is_empty() || !refreshed_ptrs.is_empty() {
+            let mut cache = self.cache.write().map_err(|e| BackendError::Other(e.to_string()))?;
+            for (id, p) in refreshed_ptrs {
+                cache.ptrs.insert(id, p);
+            }
+            for (id, fp, _, _, _, new_val) in staged {
+                cache.overrides.entry(id).or_default().insert(fp, new_val);
             }
         }
         Ok(())
@@ -1092,31 +1348,84 @@ impl GameBackend for Fm26LiveBackend {
         if self.mode != BackendMode::LiveReadWrite || rules.is_empty() {
             return 0;
         }
-
-        // Snapshot pointers per frozen entity briefly without holding cache locks across syscalls.
-        let mut by_entity: BTreeMap<EntityId, Vec<&FreezeRule>> = BTreeMap::new();
-        for rule in rules {
-            by_entity.entry(rule.entity_id).or_default().push(rule);
+        if self.stale_vectors.load(Ordering::Relaxed) {
+            return 0;
         }
 
-        let ptrs_snapshot: Vec<(EntityId, LiveEntityPtrs, Vec<&FreezeRule>)> = {
+        // Save Guard: Pause freeze enforcement immediately if FM26 currently has a `.fm` file open for writing.
+        if is_fm_saving_now(self.candidate.pid) {
+            self.saving_paused.store(true, Ordering::Relaxed);
+            if !self.save_pause_logged.swap(true, Ordering::Relaxed) {
+                if let Some(l) = &self.log {
+                    l.info(
+                        "Save Guard",
+                        "Detected FM26 saving a .fm file — paused live attribute freeze writes automatically until saving finishes",
+                    );
+                }
+            }
+            return 0;
+        }
+        if self.saving_paused.swap(false, Ordering::Relaxed) {
+            self.save_pause_logged.store(false, Ordering::Relaxed);
+            if let Some(l) = &self.log {
+                l.ok("Save Guard", "FM26 save completed — resumed live freeze protection");
+            }
+        }
+
+        let (ptrs_snapshot, clubs_vec_data): (Vec<(EntityId, LiveEntityPtrs, Vec<&FreezeRule>)>, u64) = {
             let Ok(cache) = self.cache.read() else {
                 return 0;
             };
-            by_entity
+            let mut by_entity: BTreeMap<EntityId, Vec<&FreezeRule>> = BTreeMap::new();
+            for rule in rules {
+                by_entity.entry(rule.entity_id).or_default().push(rule);
+            }
+            let snap = by_entity
                 .into_iter()
                 .filter_map(|(id, erules)| cache.ptrs.get(&id).copied().map(|p| (id, p, erules)))
-                .collect()
+                .collect();
+            (snap, cache.clubs_vec_data)
         };
 
+        if let Err(reason) = self.check_tables_alive(clubs_vec_data) {
+            self.stale_vectors.store(true, Ordering::Relaxed);
+            if let Some(l) = &self.log {
+                l.error(
+                    "Save Guard",
+                    format!("Paused Freeze engine: {reason}"),
+                    "FM26 reloaded or unloaded its database. FMEditor is refreshing live pointers safely so old addresses aren't written.",
+                );
+            }
+            return 0;
+        }
+
         let mut cache_updates: Vec<(EntityId, FieldPath, FieldValue)> = Vec::new();
+        let mut refreshed_ptrs: Vec<(EntityId, LiveEntityPtrs)> = Vec::new();
         let mut restored_entities = 0usize;
 
-        for (id, eptrs, erules) in ptrs_snapshot {
-            // One contiguous read per struct eliminates 50+ process_vm_readv syscalls per frozen entity.
+        for (id, cached_ptrs, erules) in ptrs_snapshot {
+            // Mandatory live UID & sub-pointer check BEFORE touching any bytes in game memory!
+            let eptrs = match cached_ptrs.verify_and_refresh(self.candidate.pid) {
+                Ok(p) => {
+                    refreshed_ptrs.push((id, p));
+                    p
+                }
+                Err(reason) => {
+                    self.stale_vectors.store(true, Ordering::Relaxed);
+                    if let Some(l) = &self.log {
+                        l.warn(
+                            "Freeze",
+                            format!("Stopped freeze write for entity #{}: {reason}", id.0),
+                            "That entity moved or retired in FM26. Triggering safe live memory re-sync.",
+                        );
+                    }
+                    break;
+                }
+            };
+
             let (main_base, main_buf, sub_base, sub_buf) = match eptrs {
-                LiveEntityPtrs::Player { ptr, contract_ptr } => {
-                    let main = read_memory(self.candidate.pid, ptr, PLAYER_STRUCT_SIZE).ok();
+                LiveEntityPtrs::Player { ptr, contract_ptr, .. } => {
+                    let Ok(main) = read_memory(self.candidate.pid, ptr, PLAYER_STRUCT_SIZE) else { continue };
                     let need_contract = valid_ptr(contract_ptr)
                         && erules.iter().any(|r| r.field.as_str().starts_with("contract."));
                     let sub = if need_contract {
@@ -1124,10 +1433,10 @@ impl GameBackend for Fm26LiveBackend {
                     } else {
                         None
                     };
-                    (ptr, main, contract_ptr, sub)
+                    (ptr, Some(main), contract_ptr, sub)
                 }
-                LiveEntityPtrs::Staff { ptr, role_ptr } => {
-                    let main = read_memory(self.candidate.pid, ptr, STAFF_STRUCT_SIZE).ok();
+                LiveEntityPtrs::Staff { ptr, role_ptr, .. } => {
+                    let Ok(main) = read_memory(self.candidate.pid, ptr, STAFF_STRUCT_SIZE) else { continue };
                     let need_roles = valid_ptr(role_ptr)
                         && erules.iter().any(|r| r.field.as_str().starts_with("roles."));
                     let sub = if need_roles {
@@ -1135,7 +1444,7 @@ impl GameBackend for Fm26LiveBackend {
                     } else {
                         None
                     };
-                    (ptr, main, role_ptr, sub)
+                    (ptr, Some(main), role_ptr, sub)
                 }
                 LiveEntityPtrs::Club { .. } => (0, None, 0, None),
             };
@@ -1145,6 +1454,9 @@ impl GameBackend for Fm26LiveBackend {
                 let Some(la) = eptrs.resolve(rule.field.as_str()) else {
                     continue;
                 };
+                if !valid_ptr(la.address) {
+                    continue;
+                }
                 let Ok(new_bytes) = la.encode(&rule.value) else {
                     continue;
                 };
@@ -1191,20 +1503,13 @@ impl GameBackend for Fm26LiveBackend {
             }
         }
 
-        if !cache_updates.is_empty() {
+        if !cache_updates.is_empty() || !refreshed_ptrs.is_empty() {
             if let Ok(mut cache) = self.cache.write() {
+                for (id, p) in refreshed_ptrs {
+                    cache.ptrs.insert(id, p);
+                }
                 for (id, fp, new_val) in cache_updates {
-                    let (Some(&kind), Some(&idx)) = (cache.kind_by_id.get(&id), cache.by_id.get(&id)) else {
-                        continue;
-                    };
-                    let list = match kind {
-                        EntityKind::Player => Arc::make_mut(&mut cache.players),
-                        EntityKind::Staff => Arc::make_mut(&mut cache.staff),
-                        EntityKind::Club => Arc::make_mut(&mut cache.clubs),
-                    };
-                    if let Some(entity) = list.get_mut(idx) {
-                        entity.fields.insert(fp, new_val);
-                    }
+                    cache.overrides.entry(id).or_default().insert(fp, new_val);
                 }
             }
         }

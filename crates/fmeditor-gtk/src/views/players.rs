@@ -8,7 +8,7 @@ use fmeditor_core::{
     backend::BackendMode,
     freeze::FreezeRule,
     leagues::{available_leagues, entity_league, has_live_leagues, is_first_division_club, league_first_division_cap},
-    model::{numeric_bounds, Entity, EntityId, EntityKind, FieldPath, FieldValue},
+    model::{numeric_bounds, Entity, EntityId, FieldPath, FieldValue},
 };
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet, HashMap}, rc::Rc};
 
@@ -837,7 +837,7 @@ fn build_identity_panel(player: &Entity, state: &AppState) -> gtk::Box {
 
     row2.append(&gtk::Label::new(Some("CLUB")));
     if let Some(old_cid) = player.fields.get(&FieldPath::from("club_id")).cloned() {
-        let clubs = state.backend().list_entities(EntityKind::Club).unwrap_or_default();
+        let clubs = state.clubs();
         let combo = gtk::ComboBoxText::new();
         for c in clubs.iter().take(150) {
             combo.append(Some(&c.id.0.to_string()), &format!("{} (#{})", c.name, c.id.0));

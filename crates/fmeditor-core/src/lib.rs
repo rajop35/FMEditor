@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod bulk;
+pub mod diag_log;
 pub mod export;
 pub mod filter;
 pub mod freeze;

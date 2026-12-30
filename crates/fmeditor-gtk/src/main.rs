@@ -4,12 +4,13 @@ mod widgets;
 use adw::prelude::*;
 use fmeditor_core::{
     backend::BackendMode,
+    diag_log::DiagLog,
     freeze::{FreezeManager, FreezeRule},
     journal::{default_journal_path, EditJournal, FieldChange, JournalBatch},
     mock::MockFm26Backend,
     model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
     search::SearchIndex,
-    target_list::{default_target_lists_path, TargetListStore},
+    target_list::{default_target_lists_path, TargetList, TargetListStore},
     GameBackend,
 };
 use gtk::glib;
@@ -33,6 +34,8 @@ pub struct SharedEntityPool {
     pub player_map: Arc<HashMap<EntityId, usize>>,
     pub staff_map: Arc<HashMap<EntityId, usize>>,
     pub club_map: Arc<HashMap<EntityId, usize>>,
+    /// Edited/frozen entities stored out-of-band so UI refreshes never clone the 120k+ vector.
+    pub entity_overrides: HashMap<EntityId, Entity>,
 }
 
 impl SharedEntityPool {
@@ -56,6 +59,7 @@ impl SharedEntityPool {
             player_map,
             staff_map,
             club_map,
+            entity_overrides: HashMap::new(),
         }
     }
 }
@@ -74,9 +78,13 @@ pub enum ChangeKind {
 pub struct AppState {
     backend: Rc<RefCell<Arc<dyn GameBackend>>>,
     entity_pool: Rc<RefCell<SharedEntityPool>>,
+    pub diag_log: DiagLog,
     pub journal: Rc<RefCell<EditJournal>>,
     pub freezes: Rc<RefCell<FreezeManager>>,
     pub target_lists: Rc<RefCell<TargetListStore>>,
+    list_save_tx: async_channel::Sender<(std::path::PathBuf, TargetListStore)>,
+    resync_in_flight: Rc<std::cell::Cell<bool>>,
+    last_resync_epoch: Rc<std::cell::Cell<u64>>,
     pub active_save_fingerprint: Rc<RefCell<String>>,
     pub active_save_name: Rc<RefCell<Option<String>>>,
     pub detected_pid: Rc<RefCell<Option<u32>>>,
@@ -131,6 +139,53 @@ impl AppState {
         Arc::clone(&self.entity_pool.borrow().club_map)
     }
 
+    pub fn entities_of(&self, kind: EntityKind) -> Arc<Vec<Entity>> {
+        match kind {
+            EntityKind::Player => self.players(),
+            EntityKind::Staff => self.staff(),
+            EntityKind::Club => self.clubs(),
+        }
+    }
+
+    pub fn entity_cached(&self, id: EntityId) -> Option<Entity> {
+        let pool = self.entity_pool.borrow();
+        if let Some(overridden) = pool.entity_overrides.get(&id) {
+            return Some(overridden.clone());
+        }
+        if let Some(&idx) = pool.player_map.get(&id) {
+            return pool.players.get(idx).cloned();
+        }
+        if let Some(&idx) = pool.staff_map.get(&id) {
+            return pool.staff.get(idx).cloned();
+        }
+        if let Some(&idx) = pool.club_map.get(&id) {
+            return pool.clubs.get(idx).cloned();
+        }
+        None
+    }
+
+    pub fn resolve_list_entities(&self, list: &TargetList) -> Vec<Entity> {
+        let Some(kind) = list.kind else {
+            return Vec::new();
+        };
+        let base = self.entities_of(kind);
+        let matched = list.resolve(&base);
+        let backend = self.backend();
+        let pool = self.entity_pool.borrow();
+        matched
+            .into_iter()
+            .map(|e| {
+                if let Some(ov) = pool.entity_overrides.get(&e.id) {
+                    ov.clone()
+                } else if let Ok(fresh) = backend.get_entity(e.id) {
+                    fresh
+                } else {
+                    e.clone()
+                }
+            })
+            .collect()
+    }
+
     pub fn rebuild_entity_pool(&self) {
         let new_pool = SharedEntityPool::from_backend(self.backend().as_ref());
         if matches!(
@@ -176,44 +231,124 @@ impl AppState {
             return;
         };
         let mut pool = self.entity_pool.borrow_mut();
-        match updated.kind {
-            EntityKind::Player => {
-                if let Some(&idx) = pool.player_map.get(&id) {
-                    let list = Arc::make_mut(&mut pool.players);
-                    let name_changed = list[idx].name != updated.name;
-                    list[idx] = updated;
-                    if name_changed {
-                        pool.player_index = Arc::new(SearchIndex::build(&pool.players));
-                    }
-                }
-            }
-            EntityKind::Staff => {
-                if let Some(&idx) = pool.staff_map.get(&id) {
-                    let list = Arc::make_mut(&mut pool.staff);
-                    let name_changed = list[idx].name != updated.name;
-                    list[idx] = updated;
-                    if name_changed {
-                        pool.staff_index = Arc::new(SearchIndex::build(&pool.staff));
-                    }
-                }
-            }
-            EntityKind::Club => {
-                if let Some(&idx) = pool.club_map.get(&id) {
-                    let list = Arc::make_mut(&mut pool.clubs);
-                    let name_changed = list[idx].name != updated.name;
-                    list[idx] = updated;
-                    if name_changed {
-                        pool.club_index = Arc::new(SearchIndex::build(&pool.clubs));
-                    }
-                }
-            }
-        }
+        pool.entity_overrides.insert(id, updated);
     }
 
     pub fn set_backend(&self, new_backend: Arc<dyn GameBackend>, message: &str) {
+        let is_rw = new_backend.mode() == BackendMode::LiveReadWrite;
         *self.backend.borrow_mut() = new_backend;
         self.rebuild_entity_pool();
         self.notify_kind(ChangeKind::BackendSwapped, message);
+        self.diag_log.ok("Game Link", message);
+
+        // Save Guard: On Live R/W attach, quietly snapshot the newest .fm save in a rolling 3-copy folder.
+        if is_rw {
+            let log_sg = self.diag_log.clone();
+            let status_sg = self.status_label.clone();
+            let (tx, rx) = async_channel::bounded::<Option<String>>(1);
+            std::thread::spawn(move || {
+                let outcome = match fmeditor_linux::saves::discover_fm26_saves(&[]).into_iter().next() {
+                    Some(save) => match fmeditor_linux::saves::auto_guard_backup(&save) {
+                        Ok(Some(dest)) => Some(format!(
+                            "Save Guard: Backed up '{}' to {}",
+                            save.name,
+                            dest.display()
+                        )),
+                        Ok(None) => None,
+                        Err(err) => {
+                            log_sg.warn(
+                                "Save Guard",
+                                format!("Could not auto-backup '{}': {err}", save.name),
+                                "Make a manual Backup on the Dashboard before heavy edits.",
+                            );
+                            None
+                        }
+                    },
+                    None => {
+                        log_sg.info(
+                            "Save Guard",
+                            "No local .fm save found yet in standard Proton/Wine paths; automatic save backup skipped",
+                        );
+                        None
+                    }
+                };
+                if let Some(ref msg) = outcome {
+                    log_sg.ok("Save Guard", msg);
+                }
+                let _ = tx.send_blocking(outcome);
+            });
+            glib::spawn_future_local(async move {
+                if let Ok(Some(msg)) = rx.recv().await {
+                    status_sg.set_text(&msg);
+                }
+            });
+        }
+    }
+
+    pub fn trigger_resync(&self) {
+        if self.resync_in_flight.get() {
+            return;
+        }
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if now_secs.saturating_sub(self.last_resync_epoch.get()) < 5 {
+            return;
+        }
+        self.last_resync_epoch.set(now_secs);
+        self.resync_in_flight.set(true);
+        let read_write = self.backend().mode() == BackendMode::LiveReadWrite;
+        let log = self.diag_log.clone();
+        log.info(
+            "Game Link",
+            "Re-scanning FM26 memory to refresh live entity pointers safely…",
+        );
+
+        let (tx, rx) = async_channel::bounded(1);
+        let log_bg = log.clone();
+        std::thread::spawn(move || {
+            let candidates = fmeditor_linux::discovery::scan_processes();
+            let chosen = candidates.into_iter().find(|c| c.module_base.is_some());
+            let result = match chosen {
+                Some(cand) => {
+                    let pid = cand.pid;
+                    fmeditor_linux::fm26_live::Fm26LiveBackend::attach_with_log(
+                        cand,
+                        read_write,
+                        Some(log_bg),
+                    )
+                    .map(|be| (pid, be))
+                }
+                None => Err(anyhow::anyhow!("no running FM26 process with game_plugin.dll")),
+            };
+            let _ = tx.send_blocking(result);
+        });
+
+        let st = self.clone();
+        glib::spawn_future_local(async move {
+            match rx.recv().await {
+                Ok(Ok((pid, backend))) => {
+                    *st.detected_pid.borrow_mut() = Some(pid);
+                    let msg = format!(
+                        "Re-synced FM26 PID {pid} ({} players, {} clubs, {} staff) — Freeze protection active.",
+                        backend.entity_count(EntityKind::Player),
+                        backend.entity_count(EntityKind::Club),
+                        backend.entity_count(EntityKind::Staff),
+                    );
+                    st.set_backend(Arc::new(backend), &msg);
+                }
+                Ok(Err(err)) => {
+                    st.diag_log.warn(
+                        "Game Link",
+                        format!("Auto re-sync skipped: {err}"),
+                        "Ensure a career save is loaded inside FM26, then click Re-sync Game Memory in Logs or Dashboard.",
+                    );
+                }
+                Err(_) => {}
+            }
+            st.resync_in_flight.set(false);
+        });
     }
 
     pub fn on_refresh(&self, hook: impl Fn() + 'static) {
@@ -312,14 +447,32 @@ impl AppState {
     pub fn save_target_lists(&self) -> Result<(), String> {
         let path = default_target_lists_path()
             .ok_or_else(|| "could not locate the target-list configuration directory".to_owned())?;
-        self.target_lists.borrow().save(&path).map_err(|err| err.to_string())
+        let snapshot = self.target_lists.borrow().clone();
+        if let Err(err) = self.list_save_tx.try_send((path.clone(), snapshot.clone())) {
+            match err {
+                async_channel::TrySendError::Full(_) => {
+                    snapshot.save(&path).map_err(|e| e.to_string())?;
+                }
+                async_channel::TrySendError::Closed(_) => {
+                    snapshot.save(&path).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn commit_target_lists(&self, updated: TargetListStore, message: &str) -> Result<(), String> {
         let path = default_target_lists_path()
             .ok_or_else(|| "could not locate the target-list configuration directory".to_owned())?;
-        updated.save(&path).map_err(|err| err.to_string())?;
-        *self.target_lists.borrow_mut() = updated;
+        *self.target_lists.borrow_mut() = updated.clone();
+        if let Err(err) = self.list_save_tx.try_send((path.clone(), updated.clone())) {
+            match err {
+                async_channel::TrySendError::Full(_) | async_channel::TrySendError::Closed(_) => {
+                    updated.save(&path).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        self.diag_log.info("Lists", message);
         self.notify_lists_changed(message);
         Ok(())
     }
@@ -442,9 +595,15 @@ impl AppState {
         if changes.is_empty() {
             return Ok(0);
         }
-        backend
-            .apply_batch(&enriched)
-            .map_err(|e| e.to_string())?;
+        if let Err(err) = backend.apply_batch(&enriched) {
+            let msg = err.to_string();
+            self.diag_log.error(
+                "Writes",
+                format!("'{label}' rejected: {msg}"),
+                "If pointers shifted after a save/load, wait 2s for auto-resync or click Re-sync Game Memory in Logs.",
+            );
+            return Err(msg);
+        }
         let count = changes.len();
         let freeze_changed = self.sync_freezes(&enriched);
         self.journal.borrow_mut().push(JournalBatch::new(label.clone(), changes));
@@ -461,12 +620,17 @@ impl AppState {
         if !warnings.is_empty() {
             msg.push_str(&format!(" ({})", warnings.join("; ")));
         }
+        self.diag_log.ok("Writes", &msg);
         if enriched.len() == 1 {
             if let Some(id) = enriched.keys().next() {
                 self.notify_entity_updated(*id, &msg);
             }
         } else {
-            self.notify_changed(&msg);
+            for &id in enriched.keys() {
+                self.refresh_pool_entity(id);
+            }
+            fmeditor_linux::memory::trim_heap();
+            self.notify_kind(ChangeKind::Entities, &msg);
         }
         Ok(count)
     }
@@ -627,11 +791,45 @@ fn build_ui(app: &adw::Application) {
 
     let initial_backend: Arc<dyn GameBackend> = Arc::new(MockFm26Backend::new());
     let initial_pool = SharedEntityPool::from_backend(initial_backend.as_ref());
+    let diag_log = DiagLog::new();
+    diag_log.info(
+        "Session",
+        concat!("Started FMEditor 26 v", env!("CARGO_PKG_VERSION"), " (Save Guard & UID-verified writes enabled)"),
+    );
+    let (list_save_tx, list_save_rx) = async_channel::bounded::<(std::path::PathBuf, TargetListStore)>(32);
+    {
+        let log_writer = diag_log.clone();
+        std::thread::Builder::new()
+            .name("fmeditor-list-save".into())
+            .spawn(move || {
+                while let Ok((path, store)) = list_save_rx.recv_blocking() {
+                    // Drain queued intermediate snapshots so only the newest list state hits disk.
+                    let mut latest = (path, store);
+                    while let Ok(newer) = list_save_rx.try_recv() {
+                        latest = newer;
+                    }
+                    if let Err(err) = latest.1.save(&latest.0) {
+                        log_writer.error(
+                            "Lists",
+                            format!("Failed to persist Saved Target Lists: {err}"),
+                            "Check write permissions under ~/.config/fmeditor.",
+                        );
+                    }
+                }
+            })
+            .ok();
+    }
+
     let target_lists = default_target_lists_path()
         .and_then(|path| match TargetListStore::load(&path) {
             Ok(store) => Some(store),
             Err(error) => {
                 tracing::error!(%error, "could not load saved target lists");
+                diag_log.warn(
+                    "Lists",
+                    format!("Could not load saved target lists cleanly: {error}"),
+                    "Starting with empty lists; new lists will be written safely.",
+                );
                 None
             }
         })
@@ -639,9 +837,13 @@ fn build_ui(app: &adw::Application) {
     let state = AppState {
         backend: Rc::new(RefCell::new(initial_backend)),
         entity_pool: Rc::new(RefCell::new(initial_pool)),
+        diag_log: diag_log.clone(),
         journal: Rc::new(RefCell::new(journal)),
         freezes: Rc::new(RefCell::new(freezes)),
         target_lists: Rc::new(RefCell::new(target_lists)),
+        list_save_tx,
+        resync_in_flight: Rc::new(std::cell::Cell::new(false)),
+        last_resync_epoch: Rc::new(std::cell::Cell::new(0)),
         active_save_fingerprint: Rc::new(RefCell::new("demo-save-v1".into())),
         active_save_name: Rc::new(RefCell::new(None)),
         detected_pid: Rc::new(RefCell::new(None)),
@@ -731,10 +933,20 @@ fn build_ui(app: &adw::Application) {
             None
         }
     };
+    let st_timer = state.clone();
     glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
         let backend = Arc::clone(&backend_cell.borrow());
         let rules = manager.borrow().rules.clone();
-        freeze_pill_timer.set_text(&format!("{} Freeze", rules.len()));
+        if backend.needs_resync() {
+            freeze_pill_timer.set_text(&format!("{} Pause (Re-sync)", rules.len()));
+            st_timer.trigger_resync();
+            return glib::ControlFlow::Continue;
+        }
+        if backend.is_saving_paused() {
+            freeze_pill_timer.set_text(&format!("{} Pause (FM Saving)", rules.len()));
+        } else {
+            freeze_pill_timer.set_text(&format!("{} Freeze", rules.len()));
+        }
         if rules.is_empty() {
             freeze_pill_timer.remove_css_class("led-freeze");
             freeze_pill_timer.add_css_class("led-freeze-idle");
@@ -799,8 +1011,21 @@ fn build_ui(app: &adw::Application) {
     statusbar.append(&hint);
 
     let ram_pill_timer = ram_pill.clone();
+    let ram_log = state.diag_log.clone();
+    let high_ram_warned = Rc::new(std::cell::Cell::new(false));
     glib::timeout_add_seconds_local(2, move || {
-        ram_pill_timer.set_text(&format_ram_usage());
+        let (txt, mb) = current_ram_usage();
+        ram_pill_timer.set_text(&txt);
+        if mb > 1100.0 && !high_ram_warned.get() {
+            high_ram_warned.set(true);
+            ram_log.warn(
+                "Memory",
+                format!("Resident RAM climbed to {mb:.1} MB"),
+                "Click 'Trim RAM Now' in the Logs tab to release fragmented allocator pages back to Linux.",
+            );
+        } else if mb < 700.0 {
+            high_ram_warned.set(false);
+        }
         glib::ControlFlow::Continue
     });
 
@@ -814,13 +1039,14 @@ fn build_ui(app: &adw::Application) {
     // Optional Auto-Attach on Launch (configured on Dashboard)
     if fmeditor_core::settings::AppSettings::load_default().auto_attach_on_launch {
         let (tx, rx) = async_channel::bounded(1);
+        let log_aa = state.diag_log.clone();
         std::thread::spawn(move || {
             let candidates = fmeditor_linux::discovery::scan_processes();
             let chosen = candidates.into_iter().find(|c| c.module_base.is_some());
             let result = match chosen {
                 Some(cand) => {
                     let pid = cand.pid;
-                    fmeditor_linux::fm26_live::Fm26LiveBackend::attach(cand, true)
+                    fmeditor_linux::fm26_live::Fm26LiveBackend::attach_with_log(cand, true, Some(log_aa))
                         .map(|be| (pid, be))
                 }
                 None => Err(anyhow::anyhow!("no running FM26 process with game_plugin.dll")),
@@ -829,25 +1055,35 @@ fn build_ui(app: &adw::Application) {
         });
         let st_aa = state.clone();
         glib::spawn_future_local(async move {
-            if let Ok(Ok((pid, backend))) = rx.recv().await {
-                *st_aa.detected_pid.borrow_mut() = Some(pid);
-                let msg = format!(
-                    "Auto-attached to FM26 PID {pid} ({} players, {} clubs, {} staff).",
-                    backend.entity_count(fmeditor_core::EntityKind::Player),
-                    backend.entity_count(fmeditor_core::EntityKind::Club),
-                    backend.entity_count(fmeditor_core::EntityKind::Staff),
-                );
-                st_aa.set_backend(Arc::new(backend), &msg);
+            match rx.recv().await {
+                Ok(Ok((pid, backend))) => {
+                    *st_aa.detected_pid.borrow_mut() = Some(pid);
+                    let msg = format!(
+                        "Auto-attached to FM26 PID {pid} ({} players, {} clubs, {} staff).",
+                        backend.entity_count(fmeditor_core::EntityKind::Player),
+                        backend.entity_count(fmeditor_core::EntityKind::Club),
+                        backend.entity_count(fmeditor_core::EntityKind::Staff),
+                    );
+                    st_aa.set_backend(Arc::new(backend), &msg);
+                }
+                Ok(Err(err)) => {
+                    st_aa.diag_log.info("Game Link", format!("Auto-attach stayed in Demo mode: {err}"));
+                }
+                Err(_) => {}
             }
         });
     }
 }
 
-fn format_ram_usage() -> String {
+fn current_ram_usage() -> (String, f64) {
     let rss_pages = std::fs::read_to_string("/proc/self/statm")
         .ok()
         .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
         .unwrap_or(0);
     let mb = (rss_pages * 4096) as f64 / (1024.0 * 1024.0);
-    format!("RAM {mb:.1} MB")
+    (format!("RAM {mb:.1} MB"), mb)
+}
+
+fn format_ram_usage() -> String {
+    current_ram_usage().0
 }

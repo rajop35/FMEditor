@@ -6,7 +6,7 @@ use crate::{
 use adw::prelude::*;
 use fmeditor_core::{
     leagues::is_first_division_club,
-    model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
+    model::{Entity, EntityId, FieldPath, FieldValue},
 };
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
@@ -316,10 +316,8 @@ fn populate_club_detail(container: &gtk::Box, club: &Entity, state: &AppState) {
     sq_box.set_margin_end(12);
     sq_box.append(&section_label("Club-Wide Squad Quick Fixes (Atomic Undo Batch)"));
     let squad_count = state
-        .backend()
-        .list_entities(EntityKind::Player)
-        .unwrap_or_default()
-        .into_iter()
+        .players()
+        .iter()
         .filter(|p| p.field("club_id").and_then(FieldValue::as_f64) == Some(f64::from(club.id.0)))
         .count();
     let cnt = gtk::Label::new(Some(&format!("{squad_count} player(s) currently assigned to {}.", club.name)));
@@ -558,12 +556,14 @@ fn squad_action_btn(
     let st = state.clone();
     let act = action_name.to_owned();
     btn.connect_clicked(move |_| {
-        let Ok(players) = st.backend().list_entities(EntityKind::Player) else { return };
+        let players = st.players();
+        let backend = st.backend();
         let mut tx = BTreeMap::new();
-        for p in players {
-            if p.field("club_id").and_then(FieldValue::as_f64) != Some(f64::from(club_id.0)) {
+        for base_p in players.iter() {
+            if base_p.field("club_id").and_then(FieldValue::as_f64) != Some(f64::from(club_id.0)) {
                 continue;
             }
+            let p = backend.get_entity(base_p.id).unwrap_or_else(|_| base_p.clone());
             let mut before = BTreeMap::new();
             let mut after = BTreeMap::new();
             op(&p, &mut before, &mut after);

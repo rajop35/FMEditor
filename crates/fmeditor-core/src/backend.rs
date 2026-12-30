@@ -64,6 +64,17 @@ pub trait GameBackend: Send + Sync {
     fn apply_changes(&self, id: EntityId, expected: &BTreeMap<FieldPath, FieldValue>, changes: &BTreeMap<FieldPath, FieldValue>) -> Result<(), BackendError>;
     fn apply_batch(&self, changes: &BTreeMap<EntityId, (BTreeMap<FieldPath, FieldValue>, BTreeMap<FieldPath, FieldValue>)>) -> Result<(), BackendError>;
 
+    /// Returns `true` when live memory pointers moved/went stale (e.g. FM26 reloaded a save)
+    /// and writes have been paused pending a clean re-attach.
+    fn needs_resync(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` while live memory writes are temporarily paused because FM26 is writing a save file.
+    fn is_saving_paused(&self) -> bool {
+        false
+    }
+
     /// Enforces freeze rules by reading current values per entity and immediately restoring
     /// drifted fields without an expected-value race guard so concurrent in-game changes on
     /// one entity cannot abort restoring other frozen entities. Returns restored entity count.

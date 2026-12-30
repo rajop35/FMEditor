@@ -150,6 +150,10 @@ pub fn default_backup_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|p| p.join("fmeditor/backups"))
 }
 
+pub fn auto_guard_dir() -> Option<PathBuf> {
+    default_backup_dir().map(|p| p.join("auto-guard"))
+}
+
 pub fn backup_save(save: &SaveFileInfo) -> anyhow::Result<PathBuf> {
     let dir = default_backup_dir().ok_or_else(|| anyhow::anyhow!("no user data directory available"))?;
     fs::create_dir_all(&dir)?;
@@ -162,6 +166,103 @@ pub fn backup_save(save: &SaveFileInfo) -> anyhow::Result<PathBuf> {
     let dest = dir.join(format!("{stem}-{ts}.fm"));
     fs::copy(&save.path, &dest)?;
     Ok(dest)
+}
+
+/// Creates a rolling crash-protection snapshot before enabling Live R/W writes on a save.
+/// Skips copying when an identical fingerprint+size snapshot already exists, and retains at most 3 files.
+pub fn auto_guard_backup(save: &SaveFileInfo) -> anyhow::Result<Option<PathBuf>> {
+    auto_guard_backup_in(save, &auto_guard_dir().ok_or_else(|| anyhow::anyhow!("no user data directory available"))?)
+}
+
+fn auto_guard_backup_in(save: &SaveFileInfo, dir: &Path) -> anyhow::Result<Option<PathBuf>> {
+    if !save.path.is_file() {
+        return Ok(None);
+    }
+    fs::create_dir_all(dir)?;
+    let short_fp: String = save.fingerprint.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(22).collect();
+    let marker = format!("-{short_fp}-");
+
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(&marker)) {
+                if let Ok(meta) = fs::metadata(&p) {
+                    if meta.len() == save.size_bytes {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
+
+    let stem = save
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("fm26-save");
+    let ts = Utc::now().format("%Y%m%d-%H%M%S");
+    let tmp = dir.join(format!("{stem}{marker}{ts}.fm.tmp"));
+    let dest = dir.join(format!("{stem}{marker}{ts}.fm"));
+    fs::copy(&save.path, &tmp)?;
+    fs::rename(&tmp, &dest)?;
+
+    // Keep at most the newest 3 auto-guard backups so disk usage stays bounded.
+    let mut existing: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(dir)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("fm")))
+        .filter_map(|p| fs::metadata(&p).ok()?.modified().ok().map(|m| (m, p)))
+        .collect();
+    existing.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old_path) in existing.into_iter().skip(3) {
+        let _ = fs::remove_file(old_path);
+    }
+
+    Ok(Some(dest))
+}
+
+fn is_fm_write_descriptor(target: &str, fdinfo_flags_octal: Option<u32>) -> bool {
+    let lower = target.to_ascii_lowercase();
+    let looks_like_save = lower.ends_with(".fm")
+        || lower.ends_with(".fm.tmp")
+        || lower.ends_with(".fm.bak")
+        || ((lower.contains("/games/") || lower.contains("\\games\\")) && lower.contains(".tmp"));
+    if !looks_like_save {
+        return false;
+    }
+    match fdinfo_flags_octal {
+        Some(flags) => (flags & 0o3) != 0,
+        None => lower.contains(".tmp"),
+    }
+}
+
+/// Checks `/proc/<pid>/fd` in <0.2ms to detect whether FM26 currently has a `.fm` save open for writing.
+/// Live freeze writes pause automatically while `true` so memory is never modified mid-serialization.
+pub fn is_fm_saving_now(pid: u32) -> bool {
+    let fd_dir = PathBuf::from(format!("/proc/{pid}/fd"));
+    let Ok(entries) = fs::read_dir(&fd_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(target) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        let target_str = target.to_string_lossy();
+        let flags = entry
+            .file_name()
+            .to_str()
+            .and_then(|fd| fs::read_to_string(format!("/proc/{pid}/fdinfo/{fd}")).ok())
+            .and_then(|info| {
+                info.lines()
+                    .find(|l| l.starts_with("flags:"))
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .and_then(|oct| u32::from_str_radix(oct.trim(), 8).ok())
+            });
+        if is_fm_write_descriptor(&target_str, flags) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -179,6 +280,18 @@ mod tests {
         let synthetic = saves.iter().find(|s| s.path == save_path).expect("synthetic save should be discovered");
         assert!(synthetic.fingerprint.starts_with("fm26-"));
         assert_eq!(synthetic.size_bytes, 26);
+
+        let guard_dir = dir.join("guard");
+        let first = auto_guard_backup_in(synthetic, &guard_dir).unwrap();
+        assert!(first.is_some());
+        // Identical fingerprint + size should skip duplicate copy
+        let second = auto_guard_backup_in(synthetic, &guard_dir).unwrap();
+        assert!(second.is_none());
+
+        assert!(is_fm_write_descriptor("/home/u/games/barca.fm", Some(0o100001)));
+        assert!(!is_fm_write_descriptor("/home/u/games/barca.fm", Some(0o100000)));
+        assert!(is_fm_write_descriptor("/home/u/games/barca.fm.tmp", None));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -157,9 +157,33 @@ impl TargetList {
         let Some(kind) = self.kind else {
             return Vec::new();
         };
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
+        use std::collections::HashSet;
+        let uid_set: HashSet<i64> = self
+            .entries
+            .iter()
+            .filter_map(|e| e.uid.filter(|&u| u > 0))
+            .collect();
+        let name_set: HashSet<String> = self
+            .entries
+            .iter()
+            .map(|e| e.name.to_ascii_lowercase())
+            .collect();
         entities
             .iter()
-            .filter(|e| e.kind == kind && self.entries.iter().any(|t| t.matches(e)))
+            .filter(|e| {
+                if e.kind != kind {
+                    return false;
+                }
+                if let Some(uid) = e.field("uid").and_then(FieldValue::as_f64).map(|v| v as i64) {
+                    if uid > 0 && uid_set.contains(&uid) {
+                        return true;
+                    }
+                }
+                name_set.contains(&e.name.to_ascii_lowercase())
+            })
             .collect()
     }
 }

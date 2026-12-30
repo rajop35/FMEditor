@@ -329,9 +329,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let s_ej = status.clone();
     exp_players_json.connect_clicked(move |_| {
         let path = export_path("fmeditor-players.json");
-        match st_ej.backend().list_entities(EntityKind::Player).and_then(|v| {
-            export::export_json(&path, &v).map_err(|e| fmeditor_core::BackendError::Other(e.to_string()))
-        }) {
+        let players = st_ej.players();
+        match export::export_json(&path, &players) {
             Ok(()) => s_ej.set_text(&format!("[EXPORTED] JSON saved to {}", path.display())),
             Err(e) => s_ej.set_text(&format!("{e}")),
         }
@@ -364,9 +363,8 @@ fn wire_export_csv(
     let s_lbl = status.clone();
     btn.connect_clicked(move |_| {
         let path = export_path(filename);
-        match st.backend().list_entities(kind).and_then(|v| {
-            export::export_csv(&path, &v).map_err(|e| fmeditor_core::BackendError::Other(e.to_string()))
-        }) {
+        let entities = st.entities_of(kind);
+        match export::export_csv(&path, &entities) {
             Ok(()) => s_lbl.set_text(&format!("[EXPORTED] CSV saved to {}", path.display())),
             Err(e) => s_lbl.set_text(&format!("{e}")),
         }

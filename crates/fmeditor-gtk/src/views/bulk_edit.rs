@@ -146,30 +146,27 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let name_q = flt.text().to_lowercase();
         let mode = pr.active_id().unwrap_or_else(|| "all".into());
 
-        let entities: Vec<_> = match st.backend().list_entities(kind) {
-            Ok(all) => all
-                .into_iter()
-                .filter(|e| name_q.is_empty() || e.name.to_lowercase().contains(&name_q))
-                .filter(|e| kind != EntityKind::Player || pf_apply.matches(e))
-                .filter(|e| match mode.as_str() {
-                    "wonderkids" => {
-                        e.field("age").and_then(FieldValue::as_f64).unwrap_or(99.0) <= 21.0
-                            && e.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0) >= 150.0
-                    }
-                    "injured" => e.field("status.injured") == Some(&FieldValue::Bool(true)),
-                    "banned" => e.field("status.banned") == Some(&FieldValue::Bool(true)),
-                    "unhappy" => e.field("status.unhappy") == Some(&FieldValue::Bool(true)),
-                    "expiring" => {
-                        e.field("contract.years_remaining").and_then(FieldValue::as_f64).unwrap_or(99.0) <= 1.0
-                    }
-                    _ => true,
-                })
-                .collect(),
-            Err(err) => {
-                sum_lbl.set_text(&format!("Could not load entities: {err}"));
-                return;
-            }
-        };
+        let all_ref = st.entities_of(kind);
+        let backend = st.backend();
+        let entities: Vec<_> = all_ref
+            .iter()
+            .filter(|e| name_q.is_empty() || e.name.to_lowercase().contains(&name_q))
+            .filter(|e| kind != EntityKind::Player || pf_apply.matches(e))
+            .filter(|e| match mode.as_str() {
+                "wonderkids" => {
+                    e.field("age").and_then(FieldValue::as_f64).unwrap_or(99.0) <= 21.0
+                        && e.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0) >= 150.0
+                }
+                "injured" => e.field("status.injured") == Some(&FieldValue::Bool(true)),
+                "banned" => e.field("status.banned") == Some(&FieldValue::Bool(true)),
+                "unhappy" => e.field("status.unhappy") == Some(&FieldValue::Bool(true)),
+                "expiring" => {
+                    e.field("contract.years_remaining").and_then(FieldValue::as_f64).unwrap_or(99.0) <= 1.0
+                }
+                _ => true,
+            })
+            .map(|e| backend.get_entity(e.id).unwrap_or_else(|_| e.clone()))
+            .collect();
 
         let val = amt_sp.value();
         let op = match oc.active_text().as_deref() {

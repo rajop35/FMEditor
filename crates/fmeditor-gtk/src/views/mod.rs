@@ -5,6 +5,7 @@ mod clubs;
 mod compare;
 mod dashboard;
 mod journal;
+mod logs;
 mod player_filters;
 mod players;
 mod profile;
@@ -36,6 +37,7 @@ pub fn build_stack(state: &AppState) -> gtk::Stack {
             "autopick" => auto_pick::build(&page, state),
             "templates" => templates::build(&page, state),
             "journal" => journal::build(&page, state),
+            "logs" => logs::build(&page, state),
             "profile" => profile::build(&page),
             _ => {}
         }
@@ -92,7 +94,7 @@ fn page(title: &str, subtitle: &str) -> gtk::Box {
     page
 }
 
-fn views() -> [(&'static str, &'static str, &'static str); 10] {
+fn views() -> [(&'static str, &'static str, &'static str); 11] {
     [
         ("dashboard", "Dashboard", "Process link, save files, and status"),
         ("players", "Players", "Search and edit player attributes"),
@@ -103,6 +105,7 @@ fn views() -> [(&'static str, &'static str, &'static str); 10] {
         ("autopick", "Scout Drafts", "Draft balanced players from any league"),
         ("templates", "Templates", "Saved lists and reusable presets"),
         ("journal", "Journal", "History, checkpoints, freezes, exports"),
+        ("logs", "Logs", "Health, Save Guard, RAM & readable error log"),
         ("profile", "Scanner", "PE64 inspector and memory profiles"),
     ]
 }

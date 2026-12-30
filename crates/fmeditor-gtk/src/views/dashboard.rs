@@ -485,6 +485,7 @@ fn attach_live_fm26(state: &AppState, output: &gtk::Label, read_write: bool) {
     output.set_text(&format!("Attaching to running FM26 ({mode_txt}) and loading players, clubs, and staff…"));
     let st_ui = state.clone();
     let out_ui = output.clone();
+    let log_bg = state.diag_log.clone();
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || {
         let result = (|| -> anyhow::Result<(u32, Arc<dyn GameBackend>, String)> {
@@ -495,7 +496,7 @@ fn attach_live_fm26(state: &AppState, output: &gtk::Label, read_write: bool) {
                 .ok_or_else(|| anyhow::anyhow!("No running fm.exe with game_plugin.dll mapped was found."))?;
             let pid = cand.pid;
             let base = cand.module_base.unwrap_or(0);
-            let live = fmeditor_linux::fm26_live::Fm26LiveBackend::attach(cand, read_write)?;
+            let live = fmeditor_linux::fm26_live::Fm26LiveBackend::attach_with_log(cand, read_write, Some(log_bg))?;
             let pc = live.entity_count(EntityKind::Player);
             let cc = live.entity_count(EntityKind::Club);
             let sc = live.entity_count(EntityKind::Staff);

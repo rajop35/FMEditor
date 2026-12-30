@@ -7,7 +7,7 @@ use crate::{
 use adw::prelude::*;
 use fmeditor_core::{
     backend::BackendMode,
-    model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
+    model::{Entity, EntityId, FieldPath, FieldValue},
     search::fold_ascii,
 };
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
@@ -113,7 +113,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             if live_mode {
                 return;
             }
-            let clubs = state.backend().list_entities(EntityKind::Club).unwrap_or_default();
+            let clubs = state.clubs();
             source_combo.remove_all();
             target_combo.remove_all();
             source_combo.append(Some("all"), "All Staff");
@@ -136,10 +136,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let Some(target_str) = target_combo.active_id() else { return };
         let Ok(target_id) = target_str.parse::<i32>() else { return };
         let src_filter = source_combo.active_id().and_then(|s| s.parse::<i32>().ok());
-        let Ok(staff) = st_tx.backend().list_entities(EntityKind::Staff) else { return };
+        let staff = st_tx.staff();
         let path = FieldPath::from("club_id");
         let mut tx = BTreeMap::new();
-        for entity in staff {
+        for entity in staff.iter() {
             let Some(old) = entity.fields.get(&path).cloned() else { continue };
             let cur_club = old.as_f64().unwrap_or(-1.0) as i32;
             if let Some(only) = src_filter {
