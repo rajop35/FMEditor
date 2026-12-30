@@ -93,6 +93,54 @@ fn looks_like_ptr_u64(v: u64) -> bool {
     valid_ptr(v)
 }
 
+/// Detects a canonical 64-bit Windows/Wine user-space pointer stored at `buf[off..off+8]`.
+/// Specifically guards against misinterpreting the high 32 bits (`0x0000_6FFF` = `28671`)
+/// of a `game_plugin.dll` vtable/module pointer as a small positive `i32` club budget.
+fn looks_like_64bit_ptr_at(buf: &[u8], off: usize) -> bool {
+    if buf.len() < off + 8 {
+        return false;
+    }
+    let lo = slice_u32(buf, off);
+    let hi = slice_u32(buf, off + 4);
+    let q = u64::from(lo) | (u64::from(hi) << 32);
+    if !valid_ptr(q) {
+        return false;
+    }
+    // Wine/Proton module pointers consistently sit in `0x6000..=0x7FFF` high dword;
+    // general heap/vtable pointers have non-zero 8-byte-aligned low dword.
+    (0x6000..=0x7FFF).contains(&hi) || (lo != 0 && (lo & 0x7) == 0 && (0x0001..=0x7FFF).contains(&hi))
+}
+
+fn is_valid_club_bgt_buf(bbuf: &[u8], uid: u32) -> bool {
+    if bbuf.len() < 0x14 {
+        return false;
+    }
+    // Never treat a struct whose first two qwords contain live 64-bit pointers as a budget block.
+    // On lower-tier/B/reserve clubs, `bgt_ptr + 0x04` was observed holding `28671` (`0x0000_6FFF`),
+    // the upper dword of a live DLL pointer; overwriting it crashes FM26 on Continue.
+    if looks_like_64bit_ptr_at(bbuf, 0x00) || looks_like_64bit_ptr_at(bbuf, 0x08) {
+        return false;
+    }
+    let tb = slice_i32(bbuf, 0x04);
+    let tr = slice_i32(bbuf, 0x08);
+    let wb = slice_i32(bbuf, 0x0C);
+    // Reject bogus high-dword pointer fragments (e.g. 0x6FFF = 28671) and non-budget sentinel values.
+    tb >= 0
+        && tb <= 2_000_000_000
+        && tr >= -1_000_000_000
+        && tr <= 2_000_000_000
+        && wb > 0
+        && wb <= 50_000_000
+        && wb as u32 != uid.saturating_add(1)
+}
+
+fn is_valid_club_fin_buf(fbuf: &[u8]) -> bool {
+    if fbuf.len() < 0x18 {
+        return false;
+    }
+    !looks_like_64bit_ptr_at(fbuf, 0x10) && !looks_like_64bit_ptr_at(fbuf, 0x14)
+}
+
 const TAG_PLAYER: u32 = 0x1000_0000;
 const TAG_STAFF: u32 = 0x2000_0000;
 const TAG_CLUB: u32 = 0x3000_0000;
@@ -222,15 +270,26 @@ impl LiveEntityPtrs {
                     return Err(format!("club UID mismatch in memory (expected {uid}, got {live_uid})"));
                 }
                 let live_info = read_u64(pid, ptr + 0x100).filter(|&p| valid_ptr(p)).unwrap_or(0);
-                let live_fin = read_u64(pid, ptr + 0x150).filter(|&p| valid_ptr(p)).unwrap_or(0);
+                let live_fin_raw = read_u64(pid, ptr + 0x150).filter(|&p| valid_ptr(p)).unwrap_or(0);
+                let mut live_fin = 0u64;
                 let mut live_bgt = 0u64;
-                if valid_ptr(live_fin) {
-                    if let Some(bptr) = read_u64(pid, live_fin + 0x48).filter(|&p| valid_ptr(p)) {
-                        if let Ok(bbuf) = read_memory(pid, bptr, 0x14) {
-                            let tb = slice_i32(&bbuf, 0x04);
-                            let wb = slice_i32(&bbuf, 0x0C);
-                            if tb >= 0 && wb > 0 && wb as u32 != uid.saturating_add(1) {
-                                live_bgt = bptr;
+                if valid_ptr(live_fin_raw) {
+                    if let Ok(fbuf) = read_memory(pid, live_fin_raw, 0x50) {
+                        let bptr = slice_u64(&fbuf, 0x48);
+                        let mut bgt_suspicious = false;
+                        if valid_ptr(bptr) {
+                            if let Ok(bbuf) = read_memory(pid, bptr, 0x14) {
+                                if is_valid_club_bgt_buf(&bbuf, uid) {
+                                    live_bgt = bptr;
+                                } else if looks_like_64bit_ptr_at(&bbuf, 0x00) || looks_like_64bit_ptr_at(&bbuf, 0x08) {
+                                    bgt_suspicious = true;
+                                }
+                            }
+                        }
+                        if is_valid_club_fin_buf(&fbuf) {
+                            let bal = slice_i32(&fbuf, 0x14);
+                            if !(bgt_suspicious && (0..=10).contains(&bal)) {
+                                live_fin = live_fin_raw;
                             }
                         }
                     }
@@ -695,25 +754,35 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             }
         }
 
-        let fin_ptr = slice_u64(&buf, 0x150);
+        let fin_ptr_raw = slice_u64(&buf, 0x150);
+        let mut fin_ptr = 0u64;
         let mut valid_bgt_ptr = 0u64;
-        if valid_ptr(fin_ptr) {
-            if let Ok(fbuf) = read_memory(pid, fin_ptr, 0x50) {
-                let bal = slice_i32(&fbuf, 0x14);
-                fields.insert(FieldPath::from_static("finances.balance"), FieldValue::I64(i64::from(bal)));
+        if valid_ptr(fin_ptr_raw) {
+            if let Ok(fbuf) = read_memory(pid, fin_ptr_raw, 0x50) {
                 let bgt_ptr = slice_u64(&fbuf, 0x48);
+                let mut bgt_suspicious = false;
                 if valid_ptr(bgt_ptr) {
                     if let Ok(bbuf) = read_memory(pid, bgt_ptr, 0x14) {
-                        let tb = slice_i32(&bbuf, 0x04);
-                        let tr = slice_i32(&bbuf, 0x08);
-                        let wb = slice_i32(&bbuf, 0x0C);
-                        // Guard against lower-tier/reserve clubs reusing non-budget memory (observed wb == uid + 1).
-                        if tb >= 0 && wb > 0 && wb as u32 != uid.saturating_add(1) {
+                        if is_valid_club_bgt_buf(&bbuf, uid) {
                             valid_bgt_ptr = bgt_ptr;
+                            let tb = slice_i32(&bbuf, 0x04);
+                            let tr = slice_i32(&bbuf, 0x08);
+                            let wb = slice_i32(&bbuf, 0x0C);
                             fields.insert(FieldPath::from_static("finances.transfer_budget"), FieldValue::I64(i64::from(tb)));
                             fields.insert(FieldPath::from_static("finances.transfer_remaining"), FieldValue::I64(i64::from(tr)));
                             fields.insert(FieldPath::from_static("finances.wage_budget"), FieldValue::I64(i64::from(wb)));
+                        } else if looks_like_64bit_ptr_at(&bbuf, 0x00) || looks_like_64bit_ptr_at(&bbuf, 0x08) {
+                            bgt_suspicious = true;
                         }
+                    }
+                }
+                if is_valid_club_fin_buf(&fbuf) {
+                    let bal = slice_i32(&fbuf, 0x14);
+                    // Skip placeholder/enum-like balances (0..=10) on clubs whose budget pointer
+                    // actually points to a live 64-bit DLL/vtable struct (non-standard club layout).
+                    if !(bgt_suspicious && (0..=10).contains(&bal)) {
+                        fin_ptr = fin_ptr_raw;
+                        fields.insert(FieldPath::from_static("finances.balance"), FieldValue::I64(i64::from(bal)));
                     }
                 }
             }
@@ -1352,6 +1421,20 @@ impl GameBackend for Fm26LiveBackend {
         }
 
         // Phase 2: Write sequentially with rollback on failure.
+        if let Some(l) = &self.log {
+            if !staged.is_empty() {
+                let preview: Vec<String> = staged
+                    .iter()
+                    .take(8)
+                    .map(|(id, fp, la, orig, new_b, _)| {
+                        format!("#{} {fp} @0x{:x} ({:?}->{:?})", id.0, la.address, orig, new_b)
+                    })
+                    .collect();
+                let extra = staged.len().saturating_sub(8);
+                let suffix = if extra > 0 { format!(" (+{extra} more)") } else { String::new() };
+                l.info("Writes", format!("Writing {} live field(s): {}{suffix}", staged.len(), preview.join(", ")));
+            }
+        }
         for (idx, (id, fp, la, _, new_bytes, _)) in staged.iter().enumerate() {
             if let Err(err) = write_memory(self.candidate.pid, la.address, new_bytes) {
                 for (_, _, rb_la, orig, _, _) in staged[..=idx].iter().rev() {
@@ -1581,6 +1664,39 @@ mod tests {
         assert!(is_valid_player_person_off(0x2B0));
         assert!(!is_valid_player_person_off(0x3E0));
         assert!(!is_valid_player_person_off(0x100));
+    }
+
+    #[test]
+    fn club_budget_guard_rejects_wine_dll_pointer_collision() {
+        // Real crash repro from edits.jsonl: bgt_ptr + 0x04 held 28671 (0x0000_6FFF),
+        // the high 32 bits of a live Wine/Proton 64-bit DLL pointer (0x0000_6FFF_D757_1230),
+        // while +0x0C held unrelated data >= 5_000_000.
+        let mut bogus_bgt = [0u8; 0x14];
+        bogus_bgt[0x00..0x08].copy_from_slice(&0x0000_6FFF_D757_1230u64.to_le_bytes());
+        bogus_bgt[0x08..0x0C].copy_from_slice(&0i32.to_le_bytes());
+        bogus_bgt[0x0C..0x10].copy_from_slice(&8_500_000i32.to_le_bytes());
+        assert!(!is_valid_club_bgt_buf(&bogus_bgt, 67_000));
+
+        // Legitimate poor club with tb = 5_000 and zeroed flags must still pass.
+        let mut valid_poor = [0u8; 0x14];
+        valid_poor[0x00..0x04].copy_from_slice(&0u32.to_le_bytes());
+        valid_poor[0x04..0x08].copy_from_slice(&5_000i32.to_le_bytes());
+        valid_poor[0x08..0x0C].copy_from_slice(&2_500i32.to_le_bytes());
+        valid_poor[0x0C..0x10].copy_from_slice(&45_000i32.to_le_bytes());
+        assert!(is_valid_club_bgt_buf(&valid_poor, 1708));
+
+        // Legitimate top club with tb = 20_395_280, tr = 15_000_000, wb = 1_560_737 must pass.
+        let mut valid_top = [0u8; 0x14];
+        valid_top[0x00..0x04].copy_from_slice(&1u32.to_le_bytes());
+        valid_top[0x04..0x08].copy_from_slice(&20_395_280i32.to_le_bytes());
+        valid_top[0x08..0x0C].copy_from_slice(&15_000_000i32.to_le_bytes());
+        valid_top[0x0C..0x10].copy_from_slice(&1_560_737i32.to_le_bytes());
+        assert!(is_valid_club_bgt_buf(&valid_top, 1708));
+
+        // Bogus fin_ptr carrying a live pointer at +0x14 must be rejected.
+        let mut bogus_fin = [0u8; 0x50];
+        bogus_fin[0x14..0x1C].copy_from_slice(&0x0000_6FFF_D757_2000u64.to_le_bytes());
+        assert!(!is_valid_club_fin_buf(&bogus_fin));
     }
 
     #[test]
