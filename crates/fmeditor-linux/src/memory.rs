@@ -10,16 +10,21 @@ pub enum MemoryError {
     AddressOverflow,
 }
 
-pub fn read_memory(pid: u32, address: u64, length: usize) -> Result<Vec<u8>, MemoryError> {
+pub fn read_memory_into(pid: u32, address: u64, buffer: &mut [u8]) -> Result<(), MemoryError> {
     if address > usize::MAX as u64 { return Err(MemoryError::AddressOverflow); }
-    let mut buffer = vec![0u8; length];
     let local = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: buffer.len() };
-    let remote = libc::iovec { iov_base: address as usize as *mut libc::c_void, iov_len: length };
+    let remote = libc::iovec { iov_base: address as usize as *mut libc::c_void, iov_len: buffer.len() };
     let transferred = unsafe { libc::process_vm_readv(pid as libc::pid_t, &local, 1, &remote, 1, 0) };
-    if transferred == length as isize { return Ok(buffer); }
-    read_proc_mem(pid, address, &mut buffer).map(|()| buffer).map_err(|fallback| {
-        if transferred >= 0 { MemoryError::Partial { expected: length, actual: transferred as usize } } else { MemoryError::Io(fallback) }
+    if transferred == buffer.len() as isize { return Ok(()); }
+    read_proc_mem(pid, address, buffer).map_err(|fallback| {
+        if transferred >= 0 { MemoryError::Partial { expected: buffer.len(), actual: transferred as usize } } else { MemoryError::Io(fallback) }
     })
+}
+
+pub fn read_memory(pid: u32, address: u64, length: usize) -> Result<Vec<u8>, MemoryError> {
+    let mut buffer = vec![0u8; length];
+    read_memory_into(pid, address, &mut buffer)?;
+    Ok(buffer)
 }
 
 pub(crate) fn write_memory(pid: u32, address: u64, bytes: &[u8]) -> Result<(), MemoryError> {

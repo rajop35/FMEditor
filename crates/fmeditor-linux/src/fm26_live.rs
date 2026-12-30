@@ -11,7 +11,7 @@
 
 use crate::{
     discovery::ProcessCandidate,
-    memory::{read_memory, write_memory},
+    memory::{read_memory, read_memory_into, write_memory},
     saves::is_fm_saving_now,
 };
 use fmeditor_core::{
@@ -36,9 +36,62 @@ pub const RVA_STAFF_END: u64 = 0x4E4_96C8;
 pub const RVA_CLUBS_DATA: u64 = 0x4E4_9830;
 pub const RVA_CLUBS_END: u64 = 0x4E4_9838;
 
-const PLAYER_STRUCT_SIZE: usize = 0x3E0;
+const PLAYER_STRUCT_SIZE: usize = 0x440;
 const STAFF_STRUCT_SIZE: usize = 0x240;
 const CLUB_READ_SIZE: usize = 0x180;
+const SAVE_COOLDOWN_MS: u64 = 4_000;
+
+fn monotonic_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+const PLAYER_PERSON_HIDDEN_OFFSETS: &[(&str, usize)] = &[
+    ("attributes.hidden.adaptability", 0x48),
+    ("attributes.hidden.ambition", 0x49),
+    ("attributes.hidden.loyalty", 0x4A),
+    ("attributes.hidden.pressure", 0x4B),
+    ("attributes.hidden.professionalism", 0x4C),
+    ("attributes.hidden.sportsmanship", 0x4D),
+    ("attributes.hidden.temperament", 0x4E),
+    ("attributes.hidden.controversy", 0x4F),
+];
+
+fn is_valid_player_person_off(off: usize) -> bool {
+    (0x280..=0x3D0).contains(&off) && off + 0x64 <= PLAYER_STRUCT_SIZE
+}
+
+fn read_player_person_off_with_cache(
+    pid: u32,
+    ptr: u64,
+    vbptr_cache: &mut HashMap<u64, usize>,
+) -> Option<usize> {
+    let vbptr = read_u64(pid, ptr + 0x08).filter(|&p| valid_ptr(p))?;
+    if let Some(&cached) = vbptr_cache.get(&vbptr) {
+        return Some(cached);
+    }
+    let bytes = read_memory(pid, vbptr + 0x08, 4).ok()?;
+    let delta = i32::from_le_bytes(bytes.try_into().ok()?);
+    let off = usize::try_from(delta.checked_add(0x08)?).ok()?;
+    if is_valid_player_person_off(off) {
+        vbptr_cache.insert(vbptr, off);
+        Some(off)
+    } else {
+        None
+    }
+}
+
+fn read_player_person_off(pid: u32, ptr: u64) -> Option<usize> {
+    let vbptr = read_u64(pid, ptr + 0x08).filter(|&p| valid_ptr(p))?;
+    let bytes = read_memory(pid, vbptr + 0x08, 4).ok()?;
+    let delta = i32::from_le_bytes(bytes.try_into().ok()?);
+    let off = usize::try_from(delta.checked_add(0x08)?).ok()?;
+    is_valid_player_person_off(off).then_some(off)
+}
+
+fn looks_like_ptr_u64(v: u64) -> bool {
+    valid_ptr(v)
+}
 
 const TAG_PLAYER: u32 = 0x1000_0000;
 const TAG_STAFF: u32 = 0x2000_0000;
@@ -56,30 +109,23 @@ enum FieldEncoding {
     I32,
     /// Little-endian u32 (contract wage, UID).
     U32,
-    /// Little-endian u64 (PPM traits bitmask).
-    U64,
-    /// Virtual `age` mapped directly to `dob.year` (`u16` at `+0x312`): `age = 2026 - dob_year`.
+    /// Virtual `age` mapped directly to `dob.year` (`u16` at `person_base + 0x62`): `age = 2026 - dob_year`.
     AgeFromDobYear,
-    /// Virtual `contract.years_remaining` mapped to packed FM date expiry year (`u16` at `contract+0x4A`).
-    YearsFromExpiryYear,
-    /// Signed/expiry year inside packed FM date (`[u16 day][u16 year]`), offset points directly at the `u16 year`.
-    ContractYearU16,
 }
 
 /// Compact per-entity live memory pointers (replaces `BTreeMap<FieldPath, LiveAddr>` to save ~600+ MB RAM).
-/// Every write re-verifies the entity's live UID and re-reads sub-pointers so stale/freed structs
+/// Every write re-verifies the entity's live UID and sub-base offsets so stale/freed structs
 /// can never be corrupted when FM26 saves or reloads.
 #[derive(Debug, Clone, Copy)]
 enum LiveEntityPtrs {
     Player {
         uid: u32,
         ptr: u64,
-        contract_ptr: u64,
+        person_off: usize,
     },
     Staff {
         uid: u32,
         ptr: u64,
-        role_ptr: u64,
     },
     Club {
         uid: u32,
@@ -109,11 +155,17 @@ const STAFF_ROLE_NAMES: &[(usize, &str, &str)] = &[
 ];
 
 impl LiveEntityPtrs {
+    fn uid(self) -> u32 {
+        match self {
+            Self::Player { uid, .. } | Self::Staff { uid, .. } | Self::Club { uid, .. } => uid,
+        }
+    }
+
     /// Re-verifies the entity header UID in live FM26 memory and refreshes sub-record pointers
     /// before any write occurs, preventing writes into freed or reallocated C++ structs.
     fn verify_and_refresh(self, pid: u32) -> Result<Self, String> {
         match self {
-            Self::Player { uid, ptr, .. } => {
+            Self::Player { uid, ptr, person_off } => {
                 if !valid_ptr(ptr) {
                     return Err("invalid player pointer".into());
                 }
@@ -133,14 +185,23 @@ impl LiveEntityPtrs {
                 if ca > 200 || pa > 200 {
                     return Err("player CA/PA header out of range (struct moved or freed)".into());
                 }
-                let live_contract = read_u64(pid, ptr + 0x330).filter(|&p| valid_ptr(p)).unwrap_or(0);
+                let live_person_off = read_player_person_off(pid, ptr).unwrap_or(person_off);
+                if !is_valid_player_person_off(live_person_off) {
+                    return Err("player Person base offset invalid in memory".into());
+                }
+                // Guard: verify `person_base + 0x48` is NOT a pointer before allowing hidden attr writes.
+                if let Some(hidden_q) = read_u64(pid, ptr + live_person_off as u64 + 0x48) {
+                    if looks_like_ptr_u64(hidden_q) {
+                        return Err("player Person hidden block points to heap address (layout mismatch)".into());
+                    }
+                }
                 Ok(Self::Player {
                     uid,
                     ptr,
-                    contract_ptr: live_contract,
+                    person_off: live_person_off,
                 })
             }
-            Self::Staff { uid, ptr, .. } => {
+            Self::Staff { uid, ptr } => {
                 if !valid_ptr(ptr) {
                     return Err("invalid staff pointer".into());
                 }
@@ -149,12 +210,7 @@ impl LiveEntityPtrs {
                 if live_uid != uid {
                     return Err(format!("staff UID mismatch in memory (expected {uid}, got {live_uid})"));
                 }
-                let live_role = read_u64(pid, ptr + 0x1D0).filter(|&p| valid_ptr(p)).unwrap_or(0);
-                Ok(Self::Staff {
-                    uid,
-                    ptr,
-                    role_ptr: live_role,
-                })
+                Ok(Self::Staff { uid, ptr })
             }
             Self::Club { uid, ptr, stadium_ptr, .. } => {
                 if !valid_ptr(ptr) {
@@ -198,32 +254,45 @@ impl LiveEntityPtrs {
 
     fn resolve(self, field: &str) -> Option<LiveAddr> {
         match self {
-            Self::Player { ptr, contract_ptr, .. } => {
-                if field == "contract.wage" && valid_ptr(contract_ptr) {
-                    return Some(LiveAddr { address: contract_ptr + 0x20, encoding: FieldEncoding::U32 });
+            Self::Player { ptr, person_off, .. } => {
+                if is_valid_player_person_off(person_off) {
+                    let pbase = ptr + person_off as u64;
+                    if let Some(&(_, rel)) = PLAYER_PERSON_HIDDEN_OFFSETS.iter().find(|&&(k, _)| k == field) {
+                        return Some(LiveAddr {
+                            address: pbase + rel as u64,
+                            encoding: FieldEncoding::DirectU8 { max: 20 },
+                        });
+                    }
+                    match field {
+                        "dob.day" => {
+                            return Some(LiveAddr {
+                                address: pbase + 0x60,
+                                encoding: FieldEncoding::U16 { max: 366 },
+                            });
+                        }
+                        "dob.year" => {
+                            return Some(LiveAddr {
+                                address: pbase + 0x62,
+                                encoding: FieldEncoding::U16 { max: 2015 },
+                            });
+                        }
+                        "age" => {
+                            return Some(LiveAddr {
+                                address: pbase + 0x62,
+                                encoding: FieldEncoding::AgeFromDobYear,
+                            });
+                        }
+                        _ => {}
+                    }
                 }
                 if let Some(&(_, off, enc)) = PLAYER_ATTR_OFFSETS.iter().find(|&&(k, _, _)| k == field) {
                     return Some(LiveAddr { address: ptr + off as u64, encoding: enc });
                 }
-                if valid_ptr(contract_ptr) {
-                    return match field {
-                        "contract.signed_year" => Some(LiveAddr { address: contract_ptr + 0x46, encoding: FieldEncoding::ContractYearU16 }),
-                        "contract.expiry_year" => Some(LiveAddr { address: contract_ptr + 0x4A, encoding: FieldEncoding::ContractYearU16 }),
-                        "contract.years_remaining" => Some(LiveAddr { address: contract_ptr + 0x4A, encoding: FieldEncoding::YearsFromExpiryYear }),
-                        "contract.squad_status" => Some(LiveAddr { address: contract_ptr + 0x54, encoding: FieldEncoding::DirectU8 { max: 20 } }),
-                        _ => None,
-                    };
-                }
                 None
             }
-            Self::Staff { ptr, role_ptr, .. } => {
+            Self::Staff { ptr, .. } => {
                 if let Some(&(_, off, enc)) = STAFF_ATTR_OFFSETS.iter().find(|&&(k, _, _)| k == field) {
                     return Some(LiveAddr { address: ptr + off as u64, encoding: enc });
-                }
-                if valid_ptr(role_ptr) {
-                    if let Some(&(idx, _key, _)) = STAFF_ROLE_NAMES.iter().find(|&&(_, k, _)| k == field) {
-                        return Some(LiveAddr { address: role_ptr + idx as u64, encoding: FieldEncoding::DirectU8 { max: 20 } });
-                    }
                 }
                 None
             }
@@ -257,12 +326,8 @@ impl LiveAddr {
     fn byte_len(&self) -> usize {
         match self.encoding {
             FieldEncoding::DirectU8 { .. } | FieldEncoding::EncodedU8 => 1,
-            FieldEncoding::U16 { .. }
-            | FieldEncoding::AgeFromDobYear
-            | FieldEncoding::YearsFromExpiryYear
-            | FieldEncoding::ContractYearU16 => 2,
+            FieldEncoding::U16 { .. } | FieldEncoding::AgeFromDobYear => 2,
             FieldEncoding::I32 | FieldEncoding::U32 => 4,
-            FieldEncoding::U64 => 8,
         }
     }
 
@@ -281,42 +346,16 @@ impl LiveAddr {
                     None
                 }
             }
-            FieldEncoding::YearsFromExpiryYear => {
-                let yr = u16::from_le_bytes(bytes.get(..2)?.try_into().ok()?);
-                if (2020..=2060).contains(&yr) {
-                    Some(FieldValue::U8(yr.saturating_sub(2026).min(30) as u8))
-                } else {
-                    None
-                }
-            }
-            FieldEncoding::ContractYearU16 => {
-                let yr = u16::from_le_bytes(bytes.get(..2)?.try_into().ok()?);
-                if (1990..=2060).contains(&yr) {
-                    Some(FieldValue::I32(i32::from(yr)))
-                } else {
-                    None
-                }
-            }
             FieldEncoding::I32 => Some(FieldValue::I64(i64::from(i32::from_le_bytes(
                 bytes.get(..4)?.try_into().ok()?,
             )))),
             FieldEncoding::U32 => Some(FieldValue::I64(i64::from(u32::from_le_bytes(
                 bytes.get(..4)?.try_into().ok()?,
             )))),
-            FieldEncoding::U64 => Some(FieldValue::U64(u64::from_le_bytes(
-                bytes.get(..8)?.try_into().ok()?,
-            ))),
         }
     }
 
     fn encode(&self, value: &FieldValue) -> Result<Vec<u8>, BackendError> {
-        if matches!(self.encoding, FieldEncoding::U64) {
-            let v = match value {
-                FieldValue::U64(u) | FieldValue::Flags(u) => *u,
-                _ => value.as_f64().ok_or_else(|| BackendError::Other("expected numeric value".into()))? as u64,
-            };
-            return Ok(v.to_le_bytes().to_vec());
-        }
         let num = value
             .as_f64()
             .ok_or_else(|| BackendError::Other("expected numeric value".into()))?;
@@ -338,15 +377,6 @@ impl LiveAddr {
                 let yr = 2026u16.saturating_sub(age).clamp(1950, 2015);
                 yr.to_le_bytes().to_vec()
             }
-            FieldEncoding::YearsFromExpiryYear => {
-                let yrs = num.round().clamp(0.0, 30.0) as u16;
-                let yr = 2026u16.saturating_add(yrs).clamp(2026, 2056);
-                yr.to_le_bytes().to_vec()
-            }
-            FieldEncoding::ContractYearU16 => {
-                let yr = num.round().clamp(1990.0, 2060.0) as u16;
-                yr.to_le_bytes().to_vec()
-            }
             FieldEncoding::I32 => {
                 let v = num
                     .round()
@@ -357,7 +387,6 @@ impl LiveAddr {
                 let v = num.round().clamp(0.0, f64::from(u32::MAX)) as u32;
                 v.to_le_bytes().to_vec()
             }
-            FieldEncoding::U64 => unreachable!(),
         })
     }
 }
@@ -385,6 +414,7 @@ pub struct Fm26LiveBackend {
     stale_vectors: AtomicBool,
     saving_paused: AtomicBool,
     save_pause_logged: AtomicBool,
+    save_cooldown_until_ms: std::sync::atomic::AtomicU64,
 }
 
 const PLAYER_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
@@ -443,15 +473,6 @@ const PLAYER_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
     // Footedness
     ("footedness.left", 0x0177, FieldEncoding::EncodedU8),
     ("footedness.right", 0x0178, FieldEncoding::EncodedU8),
-    // Hidden / Personality (direct 1..20)
-    ("attributes.hidden.adaptability", 0x02F8, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.ambition", 0x02F9, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.loyalty", 0x02FA, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.pressure", 0x02FB, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.professionalism", 0x02FC, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.sportsmanship", 0x02FD, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.temperament", 0x02FE, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.controversy", 0x02FF, FieldEncoding::DirectU8 { max: 20 }),
     // Positions (direct 1..20)
     ("position.goalkeeper", 0x0150, FieldEncoding::DirectU8 { max: 20 }),
     ("position.left_back", 0x0152, FieldEncoding::DirectU8 { max: 20 }),
@@ -473,12 +494,8 @@ const PLAYER_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
     ("condition.morale", 0x026C, FieldEncoding::DirectU8 { max: 20 }),
     ("contract.wage", 0x0248, FieldEncoding::U32),
     ("reputation", 0x0260, FieldEncoding::U16 { max: 10_000 }),
-    // Identity / Career (verified from barak14/fm-editor GPL-3.0 FM26 schema)
+    // Identity / Career (Person subobject fields such as hidden/dob resolved dynamically via vbptr)
     ("height", 0x022E, FieldEncoding::U16 { max: 250 }),
-    ("dob.day", 0x0310, FieldEncoding::U16 { max: 366 }),
-    ("dob.year", 0x0312, FieldEncoding::U16 { max: 2015 }),
-    ("age", 0x0312, FieldEncoding::AgeFromDobYear),
-    ("traits_mask", 0x0348, FieldEncoding::U64),
 ];
 
 const STAFF_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
@@ -501,13 +518,15 @@ fn valid_ptr(p: u64) -> bool {
 }
 
 fn read_u64(pid: u32, addr: u64) -> Option<u64> {
-    let bytes = read_memory(pid, addr, 8).ok()?;
-    Some(u64::from_le_bytes(bytes.try_into().ok()?))
+    let mut bytes = [0u8; 8];
+    read_memory_into(pid, addr, &mut bytes).ok()?;
+    Some(u64::from_le_bytes(bytes))
 }
 
 fn read_u32(pid: u32, addr: u64) -> Option<u32> {
-    let bytes = read_memory(pid, addr, 4).ok()?;
-    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    let mut bytes = [0u8; 4];
+    read_memory_into(pid, addr, &mut bytes).ok()?;
+    Some(u32::from_le_bytes(bytes))
 }
 
 fn read_fm_string(pid: u32, ptr: u64, memo: &mut HashMap<u64, String>) -> Option<String> {
@@ -611,6 +630,8 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
     let mut by_id = HashMap::new();
     let mut kind_by_id = HashMap::new();
     let mut ptrs_map: HashMap<EntityId, LiveEntityPtrs> = HashMap::new();
+
+    let mut player_vbptr_cache: HashMap<u64, usize> = HashMap::with_capacity(8);
 
     // 1. Load Clubs (so we can map club pointers to names cleanly).
     let club_ptrs = read_array_ptrs(pid, base, RVA_CLUBS_DATA, RVA_CLUBS_END)?;
@@ -741,6 +762,14 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             })
             .or_else(|| read_fm_string(pid, slice_u64(&buf, 0x3C0), &mut name_memo));
         let Some(base_name) = raw_name else { continue };
+        let person_off = read_player_person_off_with_cache(pid, ptr, &mut player_vbptr_cache)
+            .unwrap_or_else(|| {
+                if valid_ptr(slice_u64(&buf, 0x3D0)) || valid_ptr(slice_u64(&buf, 0x3D8)) {
+                    0x3A8
+                } else {
+                    0x2B0
+                }
+            });
 
         let team_ptr = slice_u64(&buf, 0x130);
         let (club_name, league_name) = if valid_ptr(team_ptr) {
@@ -784,36 +813,36 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         if !league_name.is_empty() {
             fields.insert(FieldPath::from_static("league"), FieldValue::String(league_name));
         }
-        // Live nationality: player+0x2F0 -> nation_ptr+0x18 -> FmString
-        let nation_ptr = slice_u64(&buf, 0x2F0);
+        // Live nationality: person_base+0x40 (0x3E8 in 26.3.2, 0x2F0 in 26.10) -> nation_ptr+0x18 -> FmString
+        let nation_ptr = slice_u64(&buf, person_off + 0x40);
         if valid_ptr(nation_ptr) {
             if let Some(nname) = read_u64(pid, nation_ptr + 0x18).and_then(|sp| read_fm_string(pid, sp, &mut name_memo)) {
                 fields.insert(FieldPath::from_static("nationality"), FieldValue::String(nname));
             }
         }
-        // Live contract sub-record: player+0x330 -> wage(+0x20), signed(+0x44), expiry(+0x48), status(+0x54)
-        let contract_ptr = slice_u64(&buf, 0x330);
-        if valid_ptr(contract_ptr) {
-            if let Ok(cbuf) = read_memory(pid, contract_ptr, 0x58) {
-                fields.insert(FieldPath::from_static("contract.wage"), FieldValue::I64(i64::from(slice_u32(&cbuf, 0x20))));
-                let signed_yr = slice_u16(&cbuf, 0x46);
-                if (1990..=2060).contains(&signed_yr) {
-                    fields.insert(FieldPath::from_static("contract.signed_year"), FieldValue::I32(i32::from(signed_yr)));
-                }
-                let exp_yr = slice_u16(&cbuf, 0x4A);
-                if (2020..=2060).contains(&exp_yr) {
-                    fields.insert(FieldPath::from_static("contract.expiry_year"), FieldValue::I32(i32::from(exp_yr)));
-                    fields.insert(FieldPath::from_static("contract.years_remaining"), FieldValue::U8(exp_yr.saturating_sub(2026).min(30) as u8));
-                }
-                if let Some(&sq_status) = cbuf.get(0x54) {
-                    fields.insert(FieldPath::from_static("contract.squad_status"), FieldValue::U8(sq_status));
+        // Hidden attributes: person_base+0x48..0x4F (verified scalar 1..20 bytes; never touch vector ptr at 0x2F8!)
+        if person_off + 0x50 <= buf.len() && !looks_like_ptr_u64(slice_u64(&buf, person_off + 0x48)) {
+            let all_scalar = PLAYER_PERSON_HIDDEN_OFFSETS
+                .iter()
+                .all(|&(_, rel)| buf[person_off + rel] <= 20);
+            if all_scalar {
+                for &(key, rel) in PLAYER_PERSON_HIDDEN_OFFSETS {
+                    fields.insert(FieldPath::from_static(key), FieldValue::U8(buf[person_off + rel]));
                 }
             }
         }
-        let dob_year = slice_u16(&buf, 0x0312);
-        if (1950..=2020).contains(&dob_year) {
-            let age = (2026u16.saturating_sub(dob_year)).min(60) as u8;
-            fields.insert(FieldPath::from_static("age"), FieldValue::U8(age));
+        // Date of birth: person_base+0x60..0x63 ([u16 day, u16 year]; never touch vector ptr at 0x310!)
+        if person_off + 0x64 <= buf.len() && !looks_like_ptr_u64(slice_u64(&buf, person_off + 0x60)) {
+            let dob_day = slice_u16(&buf, person_off + 0x60);
+            let dob_year = slice_u16(&buf, person_off + 0x62);
+            if (1950..=2020).contains(&dob_year) {
+                if (1..=366).contains(&dob_day) {
+                    fields.insert(FieldPath::from_static("dob.day"), FieldValue::I32(i32::from(dob_day)));
+                }
+                fields.insert(FieldPath::from_static("dob.year"), FieldValue::I32(i32::from(dob_year)));
+                let age = 2026u16.saturating_sub(dob_year).clamp(14, 60) as u8;
+                fields.insert(FieldPath::from_static("age"), FieldValue::U8(age));
+            }
         }
 
         for &(key, off, enc) in PLAYER_ATTR_OFFSETS {
@@ -823,12 +852,8 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             };
             let slice = match enc {
                 FieldEncoding::DirectU8 { .. } | FieldEncoding::EncodedU8 => buf.get(off..off + 1),
-                FieldEncoding::U16 { .. }
-                | FieldEncoding::AgeFromDobYear
-                | FieldEncoding::YearsFromExpiryYear
-                | FieldEncoding::ContractYearU16 => buf.get(off..off + 2),
+                FieldEncoding::U16 { .. } | FieldEncoding::AgeFromDobYear => buf.get(off..off + 2),
                 FieldEncoding::I32 | FieldEncoding::U32 => buf.get(off..off + 4),
-                FieldEncoding::U64 => buf.get(off..off + 8),
             };
             if let Some(s) = slice {
                 if let Some(val) = la.decode(s) {
@@ -841,7 +866,7 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         let pos = players.len();
         by_id.insert(id, pos);
         kind_by_id.insert(id, EntityKind::Player);
-        ptrs_map.insert(id, LiveEntityPtrs::Player { uid: puid, ptr, contract_ptr });
+        ptrs_map.insert(id, LiveEntityPtrs::Player { uid: puid, ptr, person_off });
         players.push(Entity {
             id,
             kind: EntityKind::Player,
@@ -881,17 +906,20 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         let mut fields = BTreeMap::new();
         fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(suid)));
 
-        // Live staff roles from staff+0x1D0 (15-byte role rating sub-record)
+        // Read staff roles from staff+0x1D0 only when it holds scalar 0..=20 ratings (read-only; never written).
         let role_ptr = slice_u64(&buf, 0x1D0);
         let mut best_role: (&'static str, u8) = ("Staff", 0);
         if valid_ptr(role_ptr) {
-            if let Ok(rbuf) = read_memory(pid, role_ptr, 15) {
-                for &(ridx, rkey, rlabel) in STAFF_ROLE_NAMES {
-                    if let Some(&score) = rbuf.get(ridx) {
-                        if (1..=20).contains(&score) {
-                            fields.insert(FieldPath::from_static(rkey), FieldValue::U8(score));
-                            if score > best_role.1 {
-                                best_role = (rlabel, score);
+            if let Ok(rbuf) = read_memory(pid, role_ptr, 16) {
+                let first_q = u64::from_le_bytes(rbuf[..8].try_into().unwrap());
+                if !looks_like_ptr_u64(first_q) && rbuf.iter().all(|&b| b <= 20) {
+                    for &(ridx, rkey, rlabel) in STAFF_ROLE_NAMES {
+                        if let Some(&score) = rbuf.get(ridx) {
+                            if (1..=20).contains(&score) {
+                                fields.insert(FieldPath::from_static(rkey), FieldValue::U8(score));
+                                if score > best_role.1 {
+                                    best_role = (rlabel, score);
+                                }
                             }
                         }
                     }
@@ -934,12 +962,8 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             };
             let slice = match enc {
                 FieldEncoding::DirectU8 { .. } | FieldEncoding::EncodedU8 => buf.get(off..off + 1),
-                FieldEncoding::U16 { .. }
-                | FieldEncoding::AgeFromDobYear
-                | FieldEncoding::YearsFromExpiryYear
-                | FieldEncoding::ContractYearU16 => buf.get(off..off + 2),
+                FieldEncoding::U16 { .. } | FieldEncoding::AgeFromDobYear => buf.get(off..off + 2),
                 FieldEncoding::I32 | FieldEncoding::U32 => buf.get(off..off + 4),
-                FieldEncoding::U64 => buf.get(off..off + 8),
             };
             if let Some(s) = slice {
                 if let Some(val) = la.decode(s) {
@@ -951,7 +975,7 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         let pos = staff.len();
         by_id.insert(id, pos);
         kind_by_id.insert(id, EntityKind::Staff);
-        ptrs_map.insert(id, LiveEntityPtrs::Staff { uid: suid, ptr, role_ptr });
+        ptrs_map.insert(id, LiveEntityPtrs::Staff { uid: suid, ptr });
         staff.push(Entity {
             id,
             kind: EntityKind::Staff,
@@ -1062,7 +1086,20 @@ impl Fm26LiveBackend {
             stale_vectors: AtomicBool::new(false),
             saving_paused: AtomicBool::new(false),
             save_pause_logged: AtomicBool::new(false),
+            save_cooldown_until_ms: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    /// Returns `true` when FM26 currently has a save/temp descriptor open for write OR is within
+    /// the post-save cooldown window while multi-phase save renaming/flushing finishes.
+    fn is_save_busy_or_cooling(&self) -> bool {
+        let now = monotonic_ms();
+        if is_fm_saving_now(self.candidate.pid) {
+            self.save_cooldown_until_ms
+                .store(now.saturating_add(SAVE_COOLDOWN_MS), Ordering::Relaxed);
+            return true;
+        }
+        now < self.save_cooldown_until_ms.load(Ordering::Relaxed)
     }
 
     pub fn base(&self) -> u64 {
@@ -1233,7 +1270,7 @@ impl GameBackend for Fm26LiveBackend {
                 "FM26 memory pointers changed since attach — Re-sync Game Memory before editing to protect your save.".into(),
             ));
         }
-        if is_fm_saving_now(self.candidate.pid) {
+        if self.is_save_busy_or_cooling() {
             if let Some(l) = &self.log {
                 l.warn(
                     "Save Guard",
@@ -1352,8 +1389,9 @@ impl GameBackend for Fm26LiveBackend {
             return 0;
         }
 
-        // Save Guard: Pause freeze enforcement immediately if FM26 currently has a `.fm` file open for writing.
-        if is_fm_saving_now(self.candidate.pid) {
+        // Save Guard: Pause freeze enforcement immediately if FM26 currently has a `.fm` save/temp
+        // file open for writing or is inside the post-save cooldown window.
+        if self.is_save_busy_or_cooling() {
             self.saving_paused.store(true, Ordering::Relaxed);
             if !self.save_pause_logged.swap(true, Ordering::Relaxed) {
                 if let Some(l) = &self.log {
@@ -1378,7 +1416,10 @@ impl GameBackend for Fm26LiveBackend {
             };
             let mut by_entity: BTreeMap<EntityId, Vec<&FreezeRule>> = BTreeMap::new();
             for rule in rules {
-                by_entity.entry(rule.entity_id).or_default().push(rule);
+                // Hard safety gate: NEVER apply legacy/unbound (`uid = None`) freeze rules to Live FM26.
+                if rule.uid.is_some_and(|u| u > 0) {
+                    by_entity.entry(rule.entity_id).or_default().push(rule);
+                }
             }
             let snap = by_entity
                 .into_iter()
@@ -1423,34 +1464,24 @@ impl GameBackend for Fm26LiveBackend {
                 }
             };
 
-            let (main_base, main_buf, sub_base, sub_buf) = match eptrs {
-                LiveEntityPtrs::Player { ptr, contract_ptr, .. } => {
+            let (main_base, main_buf) = match eptrs {
+                LiveEntityPtrs::Player { ptr, .. } => {
                     let Ok(main) = read_memory(self.candidate.pid, ptr, PLAYER_STRUCT_SIZE) else { continue };
-                    let need_contract = valid_ptr(contract_ptr)
-                        && erules.iter().any(|r| r.field.as_str().starts_with("contract."));
-                    let sub = if need_contract {
-                        read_memory(self.candidate.pid, contract_ptr, 0x58).ok()
-                    } else {
-                        None
-                    };
-                    (ptr, Some(main), contract_ptr, sub)
+                    (ptr, Some(main))
                 }
-                LiveEntityPtrs::Staff { ptr, role_ptr, .. } => {
+                LiveEntityPtrs::Staff { ptr, .. } => {
                     let Ok(main) = read_memory(self.candidate.pid, ptr, STAFF_STRUCT_SIZE) else { continue };
-                    let need_roles = valid_ptr(role_ptr)
-                        && erules.iter().any(|r| r.field.as_str().starts_with("roles."));
-                    let sub = if need_roles {
-                        read_memory(self.candidate.pid, role_ptr, 0x10).ok()
-                    } else {
-                        None
-                    };
-                    (ptr, Some(main), role_ptr, sub)
+                    (ptr, Some(main))
                 }
-                LiveEntityPtrs::Club { .. } => (0, None, 0, None),
+                LiveEntityPtrs::Club { .. } => (0, None),
             };
 
+            let live_uid_i64 = i64::from(eptrs.uid());
             let mut entity_restored = false;
             for rule in erules {
+                if rule.uid != Some(live_uid_i64) {
+                    continue;
+                }
                 let Some(la) = eptrs.resolve(rule.field.as_str()) else {
                     continue;
                 };
@@ -1464,13 +1495,6 @@ impl GameBackend for Fm26LiveBackend {
                 let addr = la.address;
 
                 let live_bytes = if let (Some(buf), Some(off)) = (main_buf.as_ref(), addr.checked_sub(main_base).map(|d| d as usize)) {
-                    if off + len <= buf.len() {
-                        buf[off..off + len].to_vec()
-                    } else {
-                        let Ok(b) = read_memory(self.candidate.pid, addr, len) else { continue };
-                        b
-                    }
-                } else if let (Some(buf), Some(off)) = (sub_buf.as_ref(), addr.checked_sub(sub_base).map(|d| d as usize)) {
                     if off + len <= buf.len() {
                         buf[off..off + len].to_vec()
                     } else {
@@ -1515,5 +1539,61 @@ impl GameBackend for Fm26LiveBackend {
         }
 
         restored_entities
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_person_offsets_map_to_verified_26_3_2_person_subobject() {
+        let base_ptr = 0x7000_1000_0000u64;
+        let p = LiveEntityPtrs::Player {
+            uid: 123456,
+            ptr: base_ptr,
+            person_off: 0x3A8,
+        };
+
+        // Never collide with 0x2F8..0x2FF (vector*) or 0x310..0x312 (u16 vector*) or 0x348 (Date)
+        let adap = p.resolve("attributes.hidden.adaptability").expect("hidden.adaptability");
+        assert_eq!(adap.address, base_ptr + 0x3F0);
+        let cont = p.resolve("attributes.hidden.controversy").expect("hidden.controversy");
+        assert_eq!(cont.address, base_ptr + 0x3F7);
+        let dob_day = p.resolve("dob.day").expect("dob.day");
+        assert_eq!(dob_day.address, base_ptr + 0x408);
+        let dob_yr = p.resolve("dob.year").expect("dob.year");
+        assert_eq!(dob_yr.address, base_ptr + 0x40A);
+        let age = p.resolve("age").expect("age");
+        assert_eq!(age.address, base_ptr + 0x40A);
+        assert_eq!(age.decode(&1999u16.to_le_bytes()), Some(FieldValue::U8(27)));
+        let wage = p.resolve("contract.wage").expect("contract.wage");
+        assert_eq!(wage.address, base_ptr + 0x0248);
+
+        // Unverified / unsafe pointer-container fields stay strictly disabled in live writes
+        assert!(p.resolve("traits_mask").is_none());
+        assert!(p.resolve("contract.expiry_year").is_none());
+        assert!(p.resolve("contract.years_remaining").is_none());
+        assert!(p.resolve("contract.signed_year").is_none());
+        assert!(p.resolve("contract.squad_status").is_none());
+
+        assert!(is_valid_player_person_off(0x3A8));
+        assert!(is_valid_player_person_off(0x2B0));
+        assert!(!is_valid_player_person_off(0x3E0));
+        assert!(!is_valid_player_person_off(0x100));
+    }
+
+    #[test]
+    fn staff_disables_unverified_role_ptr_writes() {
+        let base_ptr = 0x7000_2000_0000u64;
+        let s = LiveEntityPtrs::Staff {
+            uid: 9876,
+            ptr: base_ptr,
+        };
+        assert_eq!(s.resolve("attributes.judging_ability").unwrap().address, base_ptr + 0x02C);
+        assert_eq!(s.resolve("attributes.ca").unwrap().address, base_ptr + 0x0DA);
+        assert_eq!(s.resolve("attributes.adaptability").unwrap().address, base_ptr + 0x170);
+        assert!(s.resolve("roles.manager").is_none());
+        assert!(s.resolve("roles.coach").is_none());
     }
 }

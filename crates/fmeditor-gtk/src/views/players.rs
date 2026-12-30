@@ -806,8 +806,14 @@ fn build_identity_panel(player: &Entity, state: &AppState) -> gtk::Box {
         Some(FieldValue::U64(m)) => *m,
         _ => 0,
     };
-    let already_never = (cur_mask & BIT_PLAY_LONG) != 0
-        && state.freezes.borrow().is_frozen(player.id, &FieldPath::from("age"));
+    let old_mask_opt = player.fields.get(&FieldPath::from("traits_mask")).cloned();
+    let age_frozen = state.freezes.borrow().is_frozen(player.id, &FieldPath::from("age"));
+    let dob_frozen = state.freezes.borrow().is_frozen(player.id, &FieldPath::from("dob.year"));
+    let already_never = if old_mask_opt.is_some() {
+        (cur_mask & BIT_PLAY_LONG) != 0 && age_frozen
+    } else {
+        age_frozen && dob_frozen
+    };
     let nr_btn = gtk::Button::with_label(if already_never {
         "Never Retire: On"
     } else {
@@ -815,12 +821,11 @@ fn build_identity_panel(player: &Entity, state: &AppState) -> gtk::Box {
     });
     nr_btn.add_css_class(if already_never { "retro-freeze-on" } else { "retro-gold" });
     nr_btn.set_tooltip_text(Some(
-        "Sets career trait 'Play As Long As Possible', clears 'Retire At Top', and freezes Age/DOB against retirement.",
+        "Freezes Age & DOB against aging/retirement (and sets 'Play As Long As Possible' in offline saves).",
     ));
     let st_nr = state.clone();
     let pid_nr = player.id;
     let uid_nr = player.field("uid").and_then(FieldValue::as_f64).map(|v| v as i64).filter(|&u| u > 0);
-    let old_mask_opt = player.fields.get(&FieldPath::from("traits_mask")).cloned();
     let age_opt = player.fields.get(&FieldPath::from("age")).cloned();
     let dob_yr_opt = player.fields.get(&FieldPath::from("dob.year")).cloned();
     nr_btn.connect_clicked(move |_| {

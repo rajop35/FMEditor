@@ -55,6 +55,26 @@ impl FreezeManager {
         self.rules.iter().any(|r| r.entity_id == id && &r.field == field)
     }
 
+    pub fn is_safe_live_field(field: &str) -> bool {
+        !matches!(
+            field,
+            "traits_mask"
+                | "contract.signed_year"
+                | "contract.expiry_year"
+                | "contract.years_remaining"
+                | "contract.squad_status"
+        ) && !field.starts_with("roles.")
+    }
+
+    /// Drops any legacy/unbound rule lacking a positive UID or targeting a field not safely
+    /// writable in Live FM26 memory. Returns the number of rules removed.
+    pub fn retain_live_uid_rules(&mut self) -> usize {
+        let before = self.rules.len();
+        self.rules
+            .retain(|r| r.uid.is_some_and(|u| u > 0) && Self::is_safe_live_field(r.field.as_str()));
+        before - self.rules.len()
+    }
+
     /// Rebinds freeze rules after live entity indices shift (across reloads/seasons)
     /// using the persistent FM `uid` + `EntityKind`. Returns `true` if any rule updated.
     pub fn rebind_by_uid(&mut self, entities: &[Entity]) -> bool {
@@ -179,5 +199,34 @@ mod tests {
         assert!(manager.rebind_by_uid(&[player]));
         assert_eq!(manager.rules[0].entity_id, new_id);
         assert!(!manager.rebind_by_uid(&[]));
+    }
+
+    #[test]
+    fn retain_live_uid_rules_drops_legacy_unbound_and_unsafe_rules() {
+        let mut manager = FreezeManager {
+            save_fingerprint: "live-fm26".into(),
+            rules: vec![
+                FreezeRule::new(EntityId(0x1000_0001), FieldPath::from("attributes.technical.passing"), FieldValue::U8(20)),
+                FreezeRule {
+                    entity_id: EntityId(0x1000_0002),
+                    uid: Some(99999),
+                    kind: Some(EntityKind::Player),
+                    field: FieldPath::from("traits_mask"),
+                    value: FieldValue::U64(1),
+                },
+                FreezeRule {
+                    entity_id: EntityId(0x1000_0003),
+                    uid: Some(12345),
+                    kind: Some(EntityKind::Player),
+                    field: FieldPath::from("attributes.hidden.professionalism"),
+                    value: FieldValue::U8(20),
+                },
+            ],
+        };
+
+        let removed = manager.retain_live_uid_rules();
+        assert_eq!(removed, 2);
+        assert_eq!(manager.rules.len(), 1);
+        assert_eq!(manager.rules[0].uid, Some(12345));
     }
 }

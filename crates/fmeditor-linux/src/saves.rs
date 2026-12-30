@@ -223,16 +223,20 @@ fn auto_guard_backup_in(save: &SaveFileInfo, dir: &Path) -> anyhow::Result<Optio
 
 fn is_fm_write_descriptor(target: &str, fdinfo_flags_octal: Option<u32>) -> bool {
     let lower = target.to_ascii_lowercase();
+    let in_save_dir = lower.contains("/games/")
+        || lower.contains("\\games\\")
+        || lower.contains("/temporary/")
+        || lower.contains("\\temporary\\");
     let looks_like_save = lower.ends_with(".fm")
         || lower.ends_with(".fm.tmp")
         || lower.ends_with(".fm.bak")
-        || ((lower.contains("/games/") || lower.contains("\\games\\")) && lower.contains(".tmp"));
+        || (in_save_dir && (lower.contains(".tmp") || lower.contains(".fm")));
     if !looks_like_save {
         return false;
     }
     match fdinfo_flags_octal {
         Some(flags) => (flags & 0o3) != 0,
-        None => lower.contains(".tmp"),
+        None => lower.contains(".tmp") || lower.ends_with(".fm.bak"),
     }
 }
 
@@ -291,6 +295,8 @@ mod tests {
         assert!(is_fm_write_descriptor("/home/u/games/barca.fm", Some(0o100001)));
         assert!(!is_fm_write_descriptor("/home/u/games/barca.fm", Some(0o100000)));
         assert!(is_fm_write_descriptor("/home/u/games/barca.fm.tmp", None));
+        assert!(is_fm_write_descriptor("/home/u/temporary/save123.tmp", Some(0o100002)));
+        assert!(is_fm_write_descriptor("/home/u/games/last save overwrite backup.fm", Some(0o100001)));
 
         let _ = fs::remove_dir_all(&dir);
     }

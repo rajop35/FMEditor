@@ -88,10 +88,19 @@ impl SharedEntityPool {
         .filter(|l| l != "Other Clubs")
         .collect();
 
-        // Partition pre-sorted player indices by league + rank clubs per league ONCE.
+        // Partition pre-sorted player indices by league + track top-5 CAs per club cleanly (zero Vec allocs).
         let mut players_by_league: HashMap<String, Vec<usize>> = HashMap::with_capacity(leagues.len().max(16));
-        let mut per_league_club_cas: HashMap<String, HashMap<String, Vec<f64>>> = HashMap::new();
-        let mut all_club_cas: HashMap<String, Vec<f64>> = HashMap::new();
+        let mut per_league_club_cas: HashMap<String, HashMap<String, [f64; 5]>> = HashMap::new();
+        let mut all_club_cas: HashMap<String, [f64; 5]> = HashMap::new();
+
+        #[inline]
+        fn push_top5(slot: &mut [f64; 5], ca: f64) {
+            if let Some((min_idx, min_val)) = slot.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)) {
+                if ca > *min_val {
+                    slot[min_idx] = ca;
+                }
+            }
+        }
 
         for &idx in &players_sorted_idx {
             let p = &players[idx];
@@ -102,26 +111,21 @@ impl SharedEntityPool {
             if let Some(FieldValue::String(cname)) = p.field("club_name") {
                 if !cname.is_empty() && (players_live_mode || is_first_division_club(cname)) {
                     let ca = p.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
-                    all_club_cas.entry(cname.clone()).or_default().push(ca);
+                    let entry = all_club_cas.entry(cname.clone()).or_insert([0.0; 5]);
+                    push_top5(entry, ca);
                     if !lg.is_empty() {
-                        per_league_club_cas
-                            .entry(lg.to_owned())
-                            .or_default()
-                            .entry(cname.clone())
-                            .or_default()
-                            .push(ca);
+                        let lmap = per_league_club_cas.entry(lg.to_owned()).or_default();
+                        let centry = lmap.entry(cname.clone()).or_insert([0.0; 5]);
+                        push_top5(centry, ca);
                     }
                 }
             }
         }
 
-        let rank_clubs = |map: HashMap<String, Vec<f64>>, limit: Option<usize>| -> Vec<String> {
+        let rank_clubs = |map: HashMap<String, [f64; 5]>, limit: Option<usize>| -> Vec<String> {
             let mut ranked: Vec<(String, f64)> = map
                 .into_iter()
-                .map(|(cname, mut cas)| {
-                    cas.sort_by(|a, b| b.total_cmp(a));
-                    (cname, cas.into_iter().take(5).sum())
-                })
+                .map(|(cname, top5)| (cname, top5.iter().sum()))
                 .collect();
             ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             if let Some(cap) = limit {
@@ -392,23 +396,26 @@ impl AppState {
             BackendMode::LiveReadWrite | BackendMode::LiveReadOnly
         ) {
             let current_fp = self.active_save_fingerprint.borrow().clone();
-            if current_fp == "demo-save-v1" {
+            let pruned = if current_fp == "demo-save-v1" {
+                // Switching from Demo into Live FM26: NEVER carry Demo freeze rules forward into live memory.
                 *self.active_save_fingerprint.borrow_mut() = "live-fm26".into();
-                if let Some(live_path) = fmeditor_core::freeze::default_live_freeze_path() {
-                    if let Ok(loaded) = FreezeManager::load_persistent(&live_path, "live-fm26") {
-                        let mut mgr = self.freezes.borrow_mut();
-                        if mgr.rules.is_empty() {
-                            *mgr = loaded;
-                        } else {
-                            for r in loaded.rules {
-                                if r.uid.is_some() {
-                                    mgr.add(r);
-                                }
-                            }
-                            mgr.save_fingerprint = "live-fm26".into();
-                        }
-                    }
-                }
+                let mut loaded_live = fmeditor_core::freeze::default_live_freeze_path()
+                    .and_then(|live_path| FreezeManager::load_persistent(&live_path, "live-fm26").ok())
+                    .unwrap_or_else(|| FreezeManager {
+                        save_fingerprint: "live-fm26".into(),
+                        rules: Vec::new(),
+                    });
+                let count = loaded_live.retain_live_uid_rules();
+                *self.freezes.borrow_mut() = loaded_live;
+                count
+            } else {
+                self.freezes.borrow_mut().retain_live_uid_rules()
+            };
+            if pruned > 0 {
+                self.diag_log.info(
+                    "Freeze",
+                    format!("Pruned {pruned} legacy/unbound freeze rule(s) missing a live UID to protect FM26."),
+                );
             }
             let rebound = {
                 let mut mgr = self.freezes.borrow_mut();
@@ -417,7 +424,7 @@ impl AppState {
                 let c3 = mgr.rebind_by_uid(&new_pool.clubs);
                 c1 || c2 || c3
             };
-            if rebound {
+            if rebound || pruned > 0 {
                 let _ = self.persist_freezes_safe();
             }
         }
@@ -964,7 +971,9 @@ fn build_ui(app: &adw::Application) {
         rules: Vec::new(),
     };
     if let Some(fp_path) = fmeditor_core::freeze::default_freeze_path("demo-save-v1") {
-        if let Ok(loaded) = FreezeManager::load(&fp_path, "demo-save-v1") {
+        if let Ok(mut loaded) = FreezeManager::load(&fp_path, "demo-save-v1") {
+            // Never load leaked live-tagged (0x1000_0000+) rules stored under an older version's demo file.
+            loaded.rules.retain(|r| r.entity_id.0 < 0x1000_0000);
             freezes = loaded;
         }
     }

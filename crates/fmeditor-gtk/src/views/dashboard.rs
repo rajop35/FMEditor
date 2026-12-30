@@ -416,13 +416,19 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
         );
         if let Some(fp_path) = fmeditor_core::freeze::default_freeze_path(&fp) {
             match FreezeManager::load(&fp_path, &fp) {
-                Ok(loaded) if !loaded.rules.is_empty() || !is_live => {
+                Ok(mut loaded) if !loaded.rules.is_empty() || !is_live => {
+                    if is_live {
+                        loaded.retain_live_uid_rules();
+                    }
                     *st_link.freezes.borrow_mut() = loaded;
                 }
                 _ => {
                     if is_live && !st_link.freezes.borrow().rules.is_empty() {
-                        // Preserve currently active live freeze rules instead of wiping them on save link.
-                        st_link.freezes.borrow_mut().save_fingerprint = fp.clone();
+                        // Preserve currently active safe live freeze rules instead of wiping them on save link.
+                        let mut mgr = st_link.freezes.borrow_mut();
+                        mgr.retain_live_uid_rules();
+                        mgr.save_fingerprint = fp.clone();
+                        drop(mgr);
                         let _ = st_link.persist_freezes_safe();
                     } else {
                         *st_link.freezes.borrow_mut() = FreezeManager {
@@ -436,7 +442,7 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
         link_btn_cb.set_label("Linked");
         link_btn_cb.add_css_class("retro-accent");
         status_link.set_text(&format!(
-            "Linked freeze/backup profile to '{}' ({fp}). Note: live entity data still requires a verified game_plugin.dll profile.",
+            "Linked freeze/backup profile to '{}' ({fp}).",
             save_for_link.name
         ));
         st_link.notify_kind(crate::ChangeKind::Status, &format!("[SAVE LINKED] {} ({fp})", save_for_link.name));

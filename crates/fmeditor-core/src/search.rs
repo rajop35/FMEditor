@@ -168,42 +168,120 @@ fn is_subsequence(needle: &[u8], haystack: &[u8]) -> bool {
     i == needle.len()
 }
 
+#[derive(Clone, Copy)]
+struct Span {
+    off: u32,
+    len: u16,
+}
+
+impl Span {
+    #[inline]
+    fn as_str(self, arena: &str) -> &str {
+        let start = self.off as usize;
+        &arena[start..start + self.len as usize]
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TokenSpan {
+    folded: Span,
+    skel: Span,
+    mask: u32,
+}
+
 struct IndexedEntity {
     id: EntityId,
-    folded: String,
-    skeleton: String,
-    tokens: Vec<(String, String, u32)>, // (folded, skeleton, letter_mask)
+    folded: Span,
+    skeleton: Span,
+    tok_start: u32,
+    tok_len: u16,
     mask: u32,
     popularity: i32,
 }
 
+/// Compact contiguous-arena fuzzy & phonetic search index (~11 MB / 3 allocs for 90k entities
+/// instead of ~970k separate heap `String`/`Vec` allocations).
 pub struct SearchIndex {
-    entries: Vec<IndexedEntity>,
+    arena: Box<str>,
+    tokens: Box<[TokenSpan]>,
+    entries: Box<[IndexedEntity]>,
+}
+
+#[inline]
+fn clip_utf8_u16(s: &str) -> &str {
+    if s.len() <= u16::MAX as usize {
+        return s;
+    }
+    let mut end = u16::MAX as usize;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+#[inline]
+fn push_arena(arena: &mut String, s: &str) -> Span {
+    let clipped = clip_utf8_u16(s);
+    let off = u32::try_from(arena.len()).unwrap_or(u32::MAX);
+    arena.push_str(clipped);
+    Span {
+        off,
+        len: clipped.len() as u16,
+    }
 }
 
 impl SearchIndex {
     pub fn build(entities: &[Entity]) -> Self {
         let mut entries = Vec::with_capacity(entities.len());
+        let mut tokens = Vec::with_capacity(entities.len().saturating_mul(3));
+        let mut arena = String::with_capacity(entities.len().saturating_mul(44));
+        let mut combined = String::with_capacity(128);
+
         for entity in entities {
-            let mut combined = entity.name.clone();
+            combined.clear();
+            combined.push_str(&entity.name);
             if let Some(FieldValue::String(nat)) = entity.field("nationality") {
                 if !nat.is_empty() {
                     combined.push(' ');
                     combined.push_str(nat);
                 }
             }
-            let folded = fold_ascii(&combined);
-            let skeleton = phonetic_skeleton(&folded);
-            let mask = letter_mask(&folded);
-            let tokens = folded
+            let folded_str = fold_ascii(&combined);
+            let folded_clipped = clip_utf8_u16(&folded_str);
+            let folded = push_arena(&mut arena, folded_clipped);
+
+            let skel_str = phonetic_skeleton(folded_clipped);
+            let skeleton = if skel_str == folded_clipped {
+                folded
+            } else {
+                push_arena(&mut arena, &skel_str)
+            };
+            let mask = letter_mask(folded_clipped);
+
+            let tok_start = tokens.len();
+            for t in folded_clipped
                 .split(|c: char| !c.is_alphanumeric())
                 .filter(|t| !t.is_empty())
-                .map(|t| {
-                    let sk = phonetic_skeleton(t);
-                    let m = letter_mask(t);
-                    (t.to_owned(), sk, m)
-                })
-                .collect();
+            {
+                let rel = (t.as_ptr() as usize) - (folded_clipped.as_ptr() as usize);
+                let t_span = Span {
+                    off: folded.off + rel as u32,
+                    len: t.len() as u16,
+                };
+                let t_skel = phonetic_skeleton(t);
+                let s_span = if t_skel == t {
+                    t_span
+                } else {
+                    push_arena(&mut arena, &t_skel)
+                };
+                tokens.push(TokenSpan {
+                    folded: t_span,
+                    skel: s_span,
+                    mask: letter_mask(t),
+                });
+            }
+            let tok_len = tokens.len().saturating_sub(tok_start).min(u16::MAX as usize) as u16;
+
             let popularity = entity
                 .field("attributes.ca")
                 .and_then(FieldValue::as_f64)
@@ -219,12 +297,17 @@ impl SearchIndex {
                 id: entity.id,
                 folded,
                 skeleton,
-                tokens,
+                tok_start: tok_start as u32,
+                tok_len,
                 mask,
                 popularity,
             });
         }
-        Self { entries }
+        Self {
+            arena: arena.into_boxed_str(),
+            tokens: tokens.into_boxed_slice(),
+            entries: entries.into_boxed_slice(),
+        }
     }
 
     /// Returns up to `limit` best matching `EntityId`s ordered by relevance, then popularity.
@@ -251,8 +334,9 @@ impl SearchIndex {
         }
 
         let mut scored: Vec<(i32, EntityId)> = Vec::new();
-        for entry in &self.entries {
-            if let Some(score) = score_entry(entry, &q_effective, &q_skel, q_mask, &q_tokens) {
+        for entry in self.entries.iter() {
+            let e_tokens = &self.tokens[entry.tok_start as usize..entry.tok_start as usize + entry.tok_len as usize];
+            if let Some(score) = score_entry(&self.arena, entry, e_tokens, &q_effective, &q_skel, q_mask, &q_tokens) {
                 scored.push((score + entry.popularity.min(180) / 3, entry.id));
             }
         }
@@ -262,29 +346,34 @@ impl SearchIndex {
 }
 
 fn score_entry(
+    arena: &str,
     entry: &IndexedEntity,
+    entry_tokens: &[TokenSpan],
     q_folded: &str,
     q_skel: &str,
     q_mask: u32,
     q_tokens: &[(String, String, u32)],
 ) -> Option<i32> {
+    let e_folded = entry.folded.as_str(arena);
+    let e_skel = entry.skeleton.as_str(arena);
+
     // Ultra-fast exact / prefix / substring path
-    if entry.folded == q_folded {
+    if e_folded == q_folded {
         return Some(1000);
     }
-    if entry.folded.starts_with(q_folded) {
+    if e_folded.starts_with(q_folded) {
         return Some(920);
     }
-    if entry.tokens.iter().any(|(t, _, _)| t == q_folded) {
+    if entry_tokens.iter().any(|ts| ts.folded.as_str(arena) == q_folded) {
         return Some(900);
     }
-    if entry.tokens.iter().any(|(t, _, _)| t.starts_with(q_folded)) {
+    if entry_tokens.iter().any(|ts| ts.folded.as_str(arena).starts_with(q_folded)) {
         return Some(860);
     }
-    if entry.folded.contains(q_folded) {
+    if e_folded.contains(q_folded) {
         return Some(800);
     }
-    if q_skel.len() >= 3 && entry.skeleton.contains(q_skel) {
+    if q_skel.len() >= 3 && e_skel.contains(q_skel) {
         return Some(760);
     }
 
@@ -305,7 +394,8 @@ fn score_entry(
             _ => 3,
         };
         let mut best = None;
-        for (et, esk, em) in &entry.tokens {
+        for ts in entry_tokens {
+            let et = ts.folded.as_str(arena);
             if et == qt {
                 best = Some(400);
                 break;
@@ -314,11 +404,12 @@ fn score_entry(
                 best = Some(best.unwrap_or(0).max(340));
                 continue;
             }
+            let esk = ts.skel.as_str(arena);
             if qsk.len() >= 3 && (esk == qsk || esk.starts_with(qsk.as_str())) {
                 best = Some(best.unwrap_or(0).max(320));
                 continue;
             }
-            if max_dist > 0 && (*qm & !*em).count_ones() <= max_dist as u32 {
+            if max_dist > 0 && (*qm & !ts.mask).count_ones() <= max_dist as u32 {
                 // Compare both raw folded and phonetic skeleton for maximum typo resilience.
                 let d1 = bounded_damerau(qt.as_bytes(), et.as_bytes(), max_dist);
                 let d2 = if qsk.len() >= 3 {
@@ -380,5 +471,19 @@ mod tests {
         assert_eq!(idx.search("barca", 3)[0], EntityId(5));
         assert_eq!(idx.search("atletico", 3)[0], EntityId(6));
         assert_eq!(idx.search("bayern munchen", 3)[0], EntityId(7));
+        assert_eq!(idx.search("sergo buscets", 3)[0], EntityId(1));
+        assert_eq!(idx.search("atletco mdrd", 3)[0], EntityId(6));
+    }
+
+    #[test]
+    fn arena_search_index_scales_to_ten_thousand_entities() {
+        let mut items = Vec::with_capacity(10_000);
+        for i in 0..9_999u32 {
+            items.push(ent(i + 1, EntityKind::Player, &format!("Synthetic Player {i}"), (i % 180) as i32));
+        }
+        items.push(ent(99_999, EntityKind::Player, "Pedri González", 185));
+        let idx = SearchIndex::build(&items);
+        assert_eq!(idx.entries.len(), 10_000);
+        assert_eq!(idx.search("pedr gnzalez", 5)[0], EntityId(99_999));
     }
 }
