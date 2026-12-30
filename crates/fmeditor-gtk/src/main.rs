@@ -133,6 +133,40 @@ impl AppState {
 
     pub fn rebuild_entity_pool(&self) {
         let new_pool = SharedEntityPool::from_backend(self.backend().as_ref());
+        if matches!(
+            self.backend().mode(),
+            BackendMode::LiveReadWrite | BackendMode::LiveReadOnly
+        ) {
+            let current_fp = self.active_save_fingerprint.borrow().clone();
+            if current_fp == "demo-save-v1" {
+                *self.active_save_fingerprint.borrow_mut() = "live-fm26".into();
+                if let Some(live_path) = fmeditor_core::freeze::default_live_freeze_path() {
+                    if let Ok(loaded) = FreezeManager::load_persistent(&live_path, "live-fm26") {
+                        let mut mgr = self.freezes.borrow_mut();
+                        if mgr.rules.is_empty() {
+                            *mgr = loaded;
+                        } else {
+                            for r in loaded.rules {
+                                if r.uid.is_some() {
+                                    mgr.add(r);
+                                }
+                            }
+                            mgr.save_fingerprint = "live-fm26".into();
+                        }
+                    }
+                }
+            }
+            let rebound = {
+                let mut mgr = self.freezes.borrow_mut();
+                let c1 = mgr.rebind_by_uid(&new_pool.players);
+                let c2 = mgr.rebind_by_uid(&new_pool.staff);
+                let c3 = mgr.rebind_by_uid(&new_pool.clubs);
+                c1 || c2 || c3
+            };
+            if rebound {
+                let _ = self.persist_freezes_safe();
+            }
+        }
         *self.entity_pool.borrow_mut() = new_pool;
         fmeditor_linux::memory::trim_heap();
     }
@@ -323,9 +357,21 @@ impl AppState {
     pub fn persist_freezes_safe(&self) -> Option<String> {
         let fp = self.active_save_fingerprint.borrow().clone();
         let path = fmeditor_core::freeze::default_freeze_path(&fp)?;
+        let is_live = matches!(
+            self.backend().mode(),
+            BackendMode::LiveReadWrite | BackendMode::LiveReadOnly
+        );
         let mut mgr = self.freezes.borrow_mut();
-        mgr.save_fingerprint = fp;
-        mgr.save(&path).err().map(|e| format!("freeze save failed: {e}"))
+        mgr.save_fingerprint = fp.clone();
+        let err = mgr.save(&path).err().map(|e| format!("freeze save failed: {e}"));
+        if is_live && fp != "live-fm26" {
+            if let Some(live_path) = fmeditor_core::freeze::default_live_freeze_path() {
+                let mut mirror = mgr.clone();
+                mirror.save_fingerprint = "live-fm26".into();
+                let _ = mirror.save(&live_path);
+            }
+        }
+        err
     }
 
     pub fn commit_batch(
@@ -495,38 +541,12 @@ fn start_freeze_worker() -> std::io::Result<async_channel::Sender<FreezeTick>> {
                 if !matches!(tick.backend.mode(), BackendMode::Demo | BackendMode::LiveReadWrite) {
                     continue;
                 }
-
-                let mut rules_by_entity: BTreeMap<EntityId, Vec<FreezeRule>> = BTreeMap::new();
-                for rule in tick.rules {
-                    rules_by_entity.entry(rule.entity_id).or_default().push(rule);
+                if tick.rules.is_empty() {
+                    continue;
                 }
-
-                let mut drifted = BTreeMap::new();
-                for (id, rules) in rules_by_entity {
-                    let fields: Vec<_> = rules.iter().map(|rule| rule.field.clone()).collect();
-                    match tick.backend.read_fields(id, &fields) {
-                        Ok(actual) => {
-                            let mut expected = BTreeMap::new();
-                            let mut changes = BTreeMap::new();
-                            for rule in rules {
-                                if actual.get(&rule.field) != Some(&rule.value) {
-                                    if let Some(value) = actual.get(&rule.field) {
-                                        expected.insert(rule.field.clone(), value.clone());
-                                        changes.insert(rule.field, rule.value);
-                                    }
-                                }
-                            }
-                            if !changes.is_empty() {
-                                drifted.insert(id, (expected, changes));
-                            }
-                        }
-                        Err(error) => tracing::warn!(%error, entity_id = id.0, "freeze rule values could not be read"),
-                    }
-                }
-                if !drifted.is_empty() {
-                    if let Err(error) = tick.backend.apply_batch(&drifted) {
-                        tracing::warn!(%error, "drifted freeze rules could not be reapplied");
-                    }
+                let restored = tick.backend.enforce_freezes(&tick.rules);
+                if restored > 0 {
+                    tracing::debug!(restored, "re-applied drifted frozen entities");
                 }
             }
         })?;
@@ -711,7 +731,7 @@ fn build_ui(app: &adw::Application) {
             None
         }
     };
-    glib::timeout_add_seconds_local(1, move || {
+    glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
         let backend = Arc::clone(&backend_cell.borrow());
         let rules = manager.borrow().rules.clone();
         freeze_pill_timer.set_text(&format!("{} Freeze", rules.len()));

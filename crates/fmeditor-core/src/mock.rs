@@ -244,7 +244,7 @@ mod tests {
             }
         }
         for (field, value) in freeze_targets {
-            freezes.add(FreezeRule { entity_id: id, field, value });
+            freezes.add(FreezeRule::for_entity(&entity, field, value));
         }
 
         let preset = journal.undo_batch().unwrap();
@@ -268,5 +268,56 @@ mod tests {
             assert_eq!(freezes.rules.iter().find(|rule| rule.entity_id == id && rule.field == field).map(|rule| &rule.value), Some(&value));
             assert!(freezes.drifted(id, &field, &value).is_none());
         }
+    }
+
+    #[test]
+    fn enforce_freezes_restores_drifted_entities_independently() {
+        let backend = MockFm26Backend::new();
+        let players = backend.list_entities(EntityKind::Player).unwrap();
+        let p1 = players[0].clone();
+        let p2 = players[1].clone();
+        let fin = FieldPath::from("attributes.technical.finishing");
+        let foot = FieldPath::from("footedness.left");
+
+        let mut tx = BTreeMap::new();
+        for p in [&p1, &p2] {
+            tx.insert(
+                p.id,
+                (
+                    [
+                        (fin.clone(), p.fields[&fin].clone()),
+                        (foot.clone(), p.fields[&foot].clone()),
+                    ].into(),
+                    [(fin.clone(), FieldValue::U8(20)), (foot.clone(), FieldValue::U8(20))].into(),
+                ),
+            );
+        }
+        backend.apply_batch(&tx).unwrap();
+
+        let rules = vec![
+            FreezeRule::for_entity(&p1, fin.clone(), FieldValue::U8(20)),
+            FreezeRule::for_entity(&p1, foot.clone(), FieldValue::U8(20)),
+            // Bogus ID must not abort restoring other frozen entities:
+            FreezeRule::new(EntityId(0xDEAD_BEEF), fin.clone(), FieldValue::U8(20)),
+            FreezeRule::for_entity(&p2, fin.clone(), FieldValue::U8(20)),
+        ];
+
+        // Simulate in-game CA rebalancing lowering attributes to 16
+        let mut drift_tx = BTreeMap::new();
+        drift_tx.insert(
+            p1.id,
+            (
+                BTreeMap::new(),
+                [(fin.clone(), FieldValue::U8(16)), (foot.clone(), FieldValue::U8(16))].into(),
+            ),
+        );
+        drift_tx.insert(p2.id, (BTreeMap::new(), [(fin.clone(), FieldValue::U8(16))].into()));
+        backend.apply_batch(&drift_tx).unwrap();
+
+        let restored = backend.enforce_freezes(&rules);
+        assert_eq!(restored, 2);
+        assert_eq!(backend.get_entity(p1.id).unwrap().fields.get(&fin), Some(&FieldValue::U8(20)));
+        assert_eq!(backend.get_entity(p1.id).unwrap().fields.get(&foot), Some(&FieldValue::U8(20)));
+        assert_eq!(backend.get_entity(p2.id).unwrap().fields.get(&fin), Some(&FieldValue::U8(20)));
     }
 }

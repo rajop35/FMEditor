@@ -1088,12 +1088,12 @@ fn template_card(
                         for eid in &freeze_ids {
                             if let Ok(fresh) = backend.get_entity(*eid) {
                                 for (path, val) in &fresh.fields {
-                                    if path.0.starts_with("attributes.") {
-                                        mgr.add(fmeditor_core::freeze::FreezeRule {
-                                            entity_id: *eid,
-                                            field: path.clone(),
-                                            value: val.clone(),
-                                        });
+                                    if path.0.starts_with("attributes.") || path.0.starts_with("footedness.") {
+                                        mgr.add(fmeditor_core::freeze::FreezeRule::for_entity(
+                                            &fresh,
+                                            path.clone(),
+                                            val.clone(),
+                                        ));
                                         frozen_count += 1;
                                     }
                                 }

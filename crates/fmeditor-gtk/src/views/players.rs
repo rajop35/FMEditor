@@ -756,6 +756,7 @@ fn build_identity_panel(player: &Entity, state: &AppState) -> gtk::Box {
     ));
     let st_nr = state.clone();
     let pid_nr = player.id;
+    let uid_nr = player.field("uid").and_then(FieldValue::as_f64).map(|v| v as i64).filter(|&u| u > 0);
     let old_mask_opt = player.fields.get(&FieldPath::from("traits_mask")).cloned();
     let age_opt = player.fields.get(&FieldPath::from("age")).cloned();
     let dob_yr_opt = player.fields.get(&FieldPath::from("dob.year")).cloned();
@@ -775,6 +776,8 @@ fn build_identity_panel(player: &Entity, state: &AppState) -> gtk::Box {
         if let Some(a) = age_opt.clone() {
             st_nr.freezes.borrow_mut().add(FreezeRule {
                 entity_id: pid_nr,
+                uid: uid_nr,
+                kind: Some(fmeditor_core::EntityKind::Player),
                 field: FieldPath::from("age"),
                 value: a,
             });
@@ -782,6 +785,8 @@ fn build_identity_panel(player: &Entity, state: &AppState) -> gtk::Box {
         if let Some(y) = dob_yr_opt.clone() {
             st_nr.freezes.borrow_mut().add(FreezeRule {
                 entity_id: pid_nr,
+                uid: uid_nr,
+                kind: Some(fmeditor_core::EntityKind::Player),
                 field: FieldPath::from("dob.year"),
                 value: y,
             });
@@ -950,6 +955,8 @@ fn build_editable_attr_row(player: &Entity, path_str: &str, state: &AppState, co
     let st_frz = state.clone();
     let f_path = path;
     let f_pid = player.id;
+    let f_uid = player.field("uid").and_then(FieldValue::as_f64).map(|v| v as i64).filter(|&u| u > 0);
+    let f_kind = player.kind;
     let f_spin = spin;
     let f_val = current_val;
     freeze_btn.connect_toggled(move |btn| {
@@ -958,6 +965,8 @@ fn build_editable_attr_row(player: &Entity, path_str: &str, state: &AppState, co
             if let Some(val) = f_val.as_ref().and_then(|v| v.with_numeric(f_spin.value().clamp(min, max))) {
                 st_frz.freezes.borrow_mut().add(FreezeRule {
                     entity_id: f_pid,
+                    uid: f_uid,
+                    kind: Some(f_kind),
                     field: f_path.clone(),
                     value: val,
                 });

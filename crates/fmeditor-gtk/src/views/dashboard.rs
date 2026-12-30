@@ -410,14 +410,27 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
         let fp = save_for_link.fingerprint.clone();
         *st_link.active_save_fingerprint.borrow_mut() = fp.clone();
         *st_link.active_save_name.borrow_mut() = Some(save_for_link.name.clone());
+        let is_live = matches!(
+            st_link.backend().mode(),
+            fmeditor_core::backend::BackendMode::LiveReadWrite | fmeditor_core::backend::BackendMode::LiveReadOnly
+        );
         if let Some(fp_path) = fmeditor_core::freeze::default_freeze_path(&fp) {
-            if let Ok(loaded) = FreezeManager::load(&fp_path, &fp) {
-                *st_link.freezes.borrow_mut() = loaded;
-            } else {
-                *st_link.freezes.borrow_mut() = FreezeManager {
-                    save_fingerprint: fp.clone(),
-                    rules: Vec::new(),
-                };
+            match FreezeManager::load(&fp_path, &fp) {
+                Ok(loaded) if !loaded.rules.is_empty() || !is_live => {
+                    *st_link.freezes.borrow_mut() = loaded;
+                }
+                _ => {
+                    if is_live && !st_link.freezes.borrow().rules.is_empty() {
+                        // Preserve currently active live freeze rules instead of wiping them on save link.
+                        st_link.freezes.borrow_mut().save_fingerprint = fp.clone();
+                        let _ = st_link.persist_freezes_safe();
+                    } else {
+                        *st_link.freezes.borrow_mut() = FreezeManager {
+                            save_fingerprint: fp.clone(),
+                            rules: Vec::new(),
+                        };
+                    }
+                }
             }
         }
         link_btn_cb.set_label("Linked");

@@ -1,12 +1,31 @@
-use crate::model::{EntityId, FieldPath, FieldValue};
+use crate::model::{Entity, EntityId, EntityKind, FieldPath, FieldValue};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    path::Path,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FreezeRule {
     pub entity_id: EntityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<EntityKind>,
     pub field: FieldPath,
     pub value: FieldValue,
+}
+
+impl FreezeRule {
+    pub fn new(entity_id: EntityId, field: FieldPath, value: FieldValue) -> Self {
+        Self { entity_id, uid: None, kind: None, field, value }
+    }
+
+    pub fn for_entity(entity: &Entity, field: FieldPath, value: FieldValue) -> Self {
+        let uid = entity.field("uid").and_then(FieldValue::as_f64).map(|v| v as i64).filter(|&u| u > 0);
+        Self { entity_id: entity.id, uid, kind: Some(entity.kind), field, value }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -16,11 +35,59 @@ pub struct FreezeManager {
 }
 
 impl FreezeManager {
-    pub fn add(&mut self, rule: FreezeRule) { self.remove(rule.entity_id, &rule.field); self.rules.push(rule); }
-    pub fn remove(&mut self, id: EntityId, field: &FieldPath) { self.rules.retain(|r| r.entity_id != id || &r.field != field); }
+    pub fn add(&mut self, rule: FreezeRule) {
+        self.remove(rule.entity_id, &rule.field);
+        if let Some(uid) = rule.uid.filter(|&u| u > 0) {
+            self.rules.retain(|r| {
+                r.uid != Some(uid)
+                    || &r.field != &rule.field
+                    || (r.kind.is_some() && rule.kind.is_some() && r.kind != rule.kind)
+            });
+        }
+        self.rules.push(rule);
+    }
+
+    pub fn remove(&mut self, id: EntityId, field: &FieldPath) {
+        self.rules.retain(|r| r.entity_id != id || &r.field != field);
+    }
+
     pub fn is_frozen(&self, id: EntityId, field: &FieldPath) -> bool {
         self.rules.iter().any(|r| r.entity_id == id && &r.field == field)
     }
+
+    /// Rebinds freeze rules after live entity indices shift (across reloads/seasons)
+    /// using the persistent FM `uid` + `EntityKind`. Returns `true` if any rule updated.
+    pub fn rebind_by_uid(&mut self, entities: &[Entity]) -> bool {
+        if self.rules.is_empty() || entities.is_empty() {
+            return false;
+        }
+        let mut by_uid: HashMap<(EntityKind, i64), EntityId> = HashMap::with_capacity(entities.len());
+        let mut any_uid: HashMap<i64, EntityId> = HashMap::with_capacity(entities.len());
+        for entity in entities {
+            if let Some(uid) = entity.field("uid").and_then(FieldValue::as_f64).map(|v| v as i64).filter(|&u| u > 0) {
+                by_uid.insert((entity.kind, uid), entity.id);
+                any_uid.entry(uid).or_insert(entity.id);
+            }
+        }
+        let mut changed = false;
+        for rule in &mut self.rules {
+            let Some(uid) = rule.uid.filter(|&u| u > 0) else {
+                continue;
+            };
+            let matched = match rule.kind {
+                Some(kind) => by_uid.get(&(kind, uid)).copied(),
+                None => any_uid.get(&uid).copied(),
+            };
+            if let Some(new_id) = matched {
+                if rule.entity_id != new_id {
+                    rule.entity_id = new_id;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     pub fn sync_frozen_values(&mut self, id: EntityId, values: &BTreeMap<FieldPath, FieldValue>) -> bool {
         let mut changed = false;
         for rule in self.rules.iter_mut().filter(|rule| rule.entity_id == id) {
@@ -53,11 +120,23 @@ impl FreezeManager {
         }
         Ok(manager)
     }
+
+    /// Loads freeze rules from a persistent live profile without clearing them
+    /// when a save file's byte fingerprint changes on in-game saves.
+    pub fn load_persistent(path: &Path, profile: &str) -> anyhow::Result<Self> {
+        let mut manager: Self = toml::from_str(&fs::read_to_string(path)?)?;
+        manager.save_fingerprint = profile.to_owned();
+        Ok(manager)
+    }
 }
 
 pub fn default_freeze_path(save_fingerprint: &str) -> Option<std::path::PathBuf> {
     let safe_fingerprint: String = save_fingerprint.chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_').collect();
     dirs::data_local_dir().map(|path| path.join("fmeditor/freezes").join(format!("{safe_fingerprint}.toml")))
+}
+
+pub fn default_live_freeze_path() -> Option<std::path::PathBuf> {
+    default_freeze_path("live-fm26")
 }
 
 #[cfg(test)]
@@ -70,11 +149,35 @@ mod tests {
         let frozen = FieldPath::from("attributes.technical.finishing");
         let unfrozen = FieldPath::from("attributes.technical.passing");
         let mut manager = FreezeManager::default();
-        manager.add(FreezeRule { entity_id: id, field: frozen.clone(), value: FieldValue::U8(15) });
+        manager.add(FreezeRule::new(id, frozen.clone(), FieldValue::U8(15)));
         let changed = manager.sync_frozen_values(id, &[(frozen.clone(), FieldValue::U8(20)), (unfrozen, FieldValue::U8(20))].into());
 
         assert!(changed);
         assert_eq!(manager.rules[0].value, FieldValue::U8(20));
         assert!(!manager.sync_frozen_values(id, &[(frozen, FieldValue::U8(20))].into()));
+    }
+
+    #[test]
+    fn rebind_by_uid_updates_shifted_live_entity_ids() {
+        let old_id = EntityId(0x4000_0001);
+        let new_id = EntityId(0x4000_0199);
+        let player = Entity {
+            id: new_id,
+            kind: EntityKind::Player,
+            name: "Gavi".into(),
+            fields: [(FieldPath::from("uid"), FieldValue::I64(67281910))].into(),
+        };
+        let mut manager = FreezeManager::default();
+        manager.add(FreezeRule {
+            entity_id: old_id,
+            uid: Some(67281910),
+            kind: Some(EntityKind::Player),
+            field: FieldPath::from("attributes.technical.passing"),
+            value: FieldValue::U8(20),
+        });
+
+        assert!(manager.rebind_by_uid(&[player]));
+        assert_eq!(manager.rules[0].entity_id, new_id);
+        assert!(!manager.rebind_by_uid(&[]));
     }
 }

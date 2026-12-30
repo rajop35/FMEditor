@@ -15,6 +15,7 @@ use crate::{
 };
 use fmeditor_core::{
     backend::{AttachmentInfo, BackendError, BackendMode, Diagnostic, GameBackend},
+    freeze::FreezeRule,
     model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
 };
 use std::{
@@ -1085,5 +1086,129 @@ impl GameBackend for Fm26LiveBackend {
             }
         }
         Ok(())
+    }
+
+    fn enforce_freezes(&self, rules: &[FreezeRule]) -> usize {
+        if self.mode != BackendMode::LiveReadWrite || rules.is_empty() {
+            return 0;
+        }
+
+        // Snapshot pointers per frozen entity briefly without holding cache locks across syscalls.
+        let mut by_entity: BTreeMap<EntityId, Vec<&FreezeRule>> = BTreeMap::new();
+        for rule in rules {
+            by_entity.entry(rule.entity_id).or_default().push(rule);
+        }
+
+        let ptrs_snapshot: Vec<(EntityId, LiveEntityPtrs, Vec<&FreezeRule>)> = {
+            let Ok(cache) = self.cache.read() else {
+                return 0;
+            };
+            by_entity
+                .into_iter()
+                .filter_map(|(id, erules)| cache.ptrs.get(&id).copied().map(|p| (id, p, erules)))
+                .collect()
+        };
+
+        let mut cache_updates: Vec<(EntityId, FieldPath, FieldValue)> = Vec::new();
+        let mut restored_entities = 0usize;
+
+        for (id, eptrs, erules) in ptrs_snapshot {
+            // One contiguous read per struct eliminates 50+ process_vm_readv syscalls per frozen entity.
+            let (main_base, main_buf, sub_base, sub_buf) = match eptrs {
+                LiveEntityPtrs::Player { ptr, contract_ptr } => {
+                    let main = read_memory(self.candidate.pid, ptr, PLAYER_STRUCT_SIZE).ok();
+                    let need_contract = valid_ptr(contract_ptr)
+                        && erules.iter().any(|r| r.field.as_str().starts_with("contract."));
+                    let sub = if need_contract {
+                        read_memory(self.candidate.pid, contract_ptr, 0x58).ok()
+                    } else {
+                        None
+                    };
+                    (ptr, main, contract_ptr, sub)
+                }
+                LiveEntityPtrs::Staff { ptr, role_ptr } => {
+                    let main = read_memory(self.candidate.pid, ptr, STAFF_STRUCT_SIZE).ok();
+                    let need_roles = valid_ptr(role_ptr)
+                        && erules.iter().any(|r| r.field.as_str().starts_with("roles."));
+                    let sub = if need_roles {
+                        read_memory(self.candidate.pid, role_ptr, 0x10).ok()
+                    } else {
+                        None
+                    };
+                    (ptr, main, role_ptr, sub)
+                }
+                LiveEntityPtrs::Club { .. } => (0, None, 0, None),
+            };
+
+            let mut entity_restored = false;
+            for rule in erules {
+                let Some(la) = eptrs.resolve(rule.field.as_str()) else {
+                    continue;
+                };
+                let Ok(new_bytes) = la.encode(&rule.value) else {
+                    continue;
+                };
+                let len = la.byte_len();
+                let addr = la.address;
+
+                let live_bytes = if let (Some(buf), Some(off)) = (main_buf.as_ref(), addr.checked_sub(main_base).map(|d| d as usize)) {
+                    if off + len <= buf.len() {
+                        buf[off..off + len].to_vec()
+                    } else {
+                        let Ok(b) = read_memory(self.candidate.pid, addr, len) else { continue };
+                        b
+                    }
+                } else if let (Some(buf), Some(off)) = (sub_buf.as_ref(), addr.checked_sub(sub_base).map(|d| d as usize)) {
+                    if off + len <= buf.len() {
+                        buf[off..off + len].to_vec()
+                    } else {
+                        let Ok(b) = read_memory(self.candidate.pid, addr, len) else { continue };
+                        b
+                    }
+                } else {
+                    let Ok(b) = read_memory(self.candidate.pid, addr, len) else { continue };
+                    b
+                };
+
+                let decoded_live = la.decode(&live_bytes);
+                let needs_write = match la.encoding {
+                    FieldEncoding::EncodedU8 => {
+                        decoded_live.as_ref() != Some(&rule.value)
+                            || live_bytes.first().copied().unwrap_or(0) < new_bytes.first().copied().unwrap_or(0)
+                    }
+                    _ => live_bytes != new_bytes,
+                };
+
+                if needs_write && write_memory(self.candidate.pid, addr, &new_bytes).is_ok() {
+                    let decoded_after = la.decode(&new_bytes).unwrap_or_else(|| rule.value.clone());
+                    cache_updates.push((id, rule.field.clone(), decoded_after));
+                    entity_restored = true;
+                }
+            }
+
+            if entity_restored {
+                restored_entities += 1;
+            }
+        }
+
+        if !cache_updates.is_empty() {
+            if let Ok(mut cache) = self.cache.write() {
+                for (id, fp, new_val) in cache_updates {
+                    let (Some(&kind), Some(&idx)) = (cache.kind_by_id.get(&id), cache.by_id.get(&id)) else {
+                        continue;
+                    };
+                    let list = match kind {
+                        EntityKind::Player => Arc::make_mut(&mut cache.players),
+                        EntityKind::Staff => Arc::make_mut(&mut cache.staff),
+                        EntityKind::Club => Arc::make_mut(&mut cache.clubs),
+                    };
+                    if let Some(entity) = list.get_mut(idx) {
+                        entity.fields.insert(fp, new_val);
+                    }
+                }
+            }
+        }
+
+        restored_entities
     }
 }

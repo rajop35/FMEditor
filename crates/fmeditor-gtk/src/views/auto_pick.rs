@@ -1,13 +1,17 @@
 use crate::{
-    widgets::chip,
+    widgets::{chip, debounce},
     AppState,
 };
 use adw::prelude::*;
 use fmeditor_core::{
-    leagues::{available_leagues, pick_balanced_players_for_league, player_best_slot, PositionSlot},
+    leagues::{
+        available_leagues, entity_league, pick_balanced_players_for_league, pick_clubs_for_league,
+        pick_staff_for_club, player_best_slot, PositionSlot,
+    },
     model::{Entity, EntityId, EntityKind, FieldValue},
+    search::fold_ascii,
     settings::{DraftPreset, DraftPresetStore},
-    target_list::{TargetEntry, TargetList},
+    target_list::{TargetList, TargetListStore},
 };
 use std::{
     cell::RefCell,
@@ -29,7 +33,77 @@ fn slot_label(slot: Option<PositionSlot>) -> &'static str {
     }
 }
 
+fn save_draft_target_list(
+    state: &AppState,
+    store: &Rc<RefCell<TargetListStore>>,
+    kind: EntityKind,
+    base_name: String,
+    entities: &[&Entity],
+    msg_detail: &str,
+    status_note: &gtk::Label,
+    name_entry: &gtk::Entry,
+) {
+    let mut next_store = store.borrow().clone();
+    let mut list_name = base_name.clone();
+    let mut suffix = 2usize;
+    while next_store.get(&list_name).is_some() {
+        list_name = format!("{base_name} #{suffix}");
+        suffix += 1;
+    }
+    let mut list = TargetList::with_kind(list_name.clone(), kind);
+    if let Err(err) = list.try_add_many(entities) {
+        status_note.set_text(&format!("Could not draft list: {err}"));
+        return;
+    }
+    next_store.lists.push(list);
+    next_store.set_last_used(list_name.clone());
+    let msg = format!("Saved '{list_name}' — {msg_detail}");
+    if let Err(err) = state.commit_target_lists(next_store, &msg) {
+        status_note.set_text(&format!("Could not save list: {err}"));
+    } else {
+        status_note.set_text(&msg);
+        name_entry.set_text("");
+    }
+}
+
+fn format_money_compact(val: f64) -> String {
+    let abs = val.abs();
+    let sign = if val < 0.0 { "-" } else { "" };
+    if abs >= 1_000_000_000.0 {
+        format!("{sign}€{:.2}B", abs / 1_000_000_000.0)
+    } else if abs >= 1_000_000.0 {
+        format!("{sign}€{:.1}M", abs / 1_000_000.0)
+    } else if abs >= 1_000.0 {
+        format!("{sign}€{:.0}K", abs / 1_000.0)
+    } else {
+        format!("{sign}€{:.0}", abs)
+    }
+}
+
 pub fn build(page: &gtk::Box, state: &AppState) {
+    let notebook = gtk::Notebook::new();
+    notebook.set_vexpand(true);
+    notebook.set_hexpand(true);
+
+    let players_tab = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    players_tab.set_margin_top(10);
+    build_players_draft(&players_tab, state);
+    notebook.append_page(&players_tab, Some(&gtk::Label::new(Some("Players (League)"))));
+
+    let clubs_tab = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    clubs_tab.set_margin_top(10);
+    build_clubs_draft(&clubs_tab, state);
+    notebook.append_page(&clubs_tab, Some(&gtk::Label::new(Some("Clubs (League)"))));
+
+    let staff_tab = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    staff_tab.set_margin_top(10);
+    build_staff_draft(&staff_tab, state);
+    notebook.append_page(&staff_tab, Some(&gtk::Label::new(Some("Staff (Club)"))));
+
+    page.append(&notebook);
+}
+
+fn build_players_draft(page: &gtk::Box, state: &AppState) {
     let store = Rc::clone(&state.target_lists);
 
     // ── Control Panel ────────────────────────────────────────────────────────
@@ -343,46 +417,38 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             }
 
             if save_to_list {
-                let mut next_store = store.borrow().clone();
                 let custom = list_name_entry.text().trim().to_owned();
                 let base_name = if custom.is_empty() {
                     format!("{league} ({per_club}/club)")
                 } else {
                     custom
                 };
-                let mut list_name = base_name.clone();
-                let mut suffix = 2usize;
-                while next_store.get(&list_name).is_some() {
-                    list_name = format!("{base_name} #{suffix}");
-                    suffix += 1;
-                }
-                let mut list = TargetList::with_kind(list_name.clone(), EntityKind::Player);
-                for id in &active_ids {
-                    if let Some(&player) = id_map.get(id) {
-                        list.entries.push(TargetEntry::from_entity(player));
-                    }
-                }
-                let clubs_saved = active_ids
+                let picked_refs: Vec<&Entity> = active_ids
                     .iter()
-                    .filter_map(|id| id_map.get(id))
+                    .filter_map(|id| id_map.get(id).copied())
+                    .collect();
+                let clubs_saved = picked_refs
+                    .iter()
                     .filter_map(|p| match p.field("club_name") {
                         Some(FieldValue::String(s)) => Some(s.as_str()),
                         _ => None,
                     })
                     .collect::<BTreeSet<_>>()
                     .len();
-                next_store.lists.push(list);
-                next_store.set_last_used(list_name.clone());
-                let msg = format!(
-                    "Saved '{list_name}' — {} player(s) across {clubs_saved} clubs (CA ≤ {max_ca}, max 1 GK/club).",
-                    active_ids.len()
+                let detail = format!(
+                    "{} player(s) across {clubs_saved} clubs (CA ≤ {max_ca}, max 1 GK/club).",
+                    picked_refs.len()
                 );
-                if let Err(err) = state.commit_target_lists(next_store, &msg) {
-                    status_note.set_text(&format!("Could not save list: {err}"));
-                } else {
-                    status_note.set_text(&msg);
-                    list_name_entry.set_text("");
-                }
+                save_draft_target_list(
+                    &state,
+                    &store,
+                    EntityKind::Player,
+                    base_name,
+                    &picked_refs,
+                    &detail,
+                    &status_note,
+                    &list_name_entry,
+                );
             } else {
                 let excl_note = if excl_ref.is_empty() {
                     String::new()
@@ -531,4 +597,714 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     // Show initial preview right away so the tab feels alive immediately.
     render_preview(false);
+}
+
+fn build_clubs_draft(page: &gtk::Box, state: &AppState) {
+    let store = Rc::clone(&state.target_lists);
+
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    panel.add_css_class("retro-panel");
+    let hint = gtk::Label::new(Some(
+        "Draft all clubs currently competing in a league division (tracks active-season promotions/relegations automatically) into a Club Saved Target List.",
+    ));
+    hint.add_css_class("retro-dim");
+    hint.set_xalign(0.0);
+    hint.set_wrap(true);
+    panel.append(&hint);
+
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let league_lbl = gtk::Label::new(Some("LEAGUE"));
+    league_lbl.add_css_class("retro-section");
+    let league_combo = gtk::ComboBoxText::new();
+    let syncing_leagues = Rc::new(std::cell::Cell::new(false));
+    let rebuild_leagues: Rc<dyn Fn()> = {
+        let state = state.clone();
+        let league_combo = league_combo.clone();
+        let syncing = Rc::clone(&syncing_leagues);
+        Rc::new(move || {
+            syncing.set(true);
+            let prev = league_combo.active_id();
+            let clubs = state.clubs();
+            let mut leagues: Vec<String> = available_leagues(&clubs)
+                .into_iter()
+                .filter(|l| l != "Other Clubs")
+                .collect();
+            if leagues.is_empty() {
+                let players = state.players();
+                leagues = available_leagues(&players)
+                    .into_iter()
+                    .filter(|l| l != "Other Clubs")
+                    .collect();
+            }
+            league_combo.remove_all();
+            for l in &leagues {
+                league_combo.append(Some(l), l);
+            }
+            if let Some(prev_id) = prev.filter(|id| leagues.iter().any(|l| l == id.as_str())) {
+                league_combo.set_active_id(Some(&prev_id));
+            } else if let Some(first) = leagues.first() {
+                league_combo.set_active_id(Some(first));
+            }
+            syncing.set(false);
+        })
+    };
+    rebuild_leagues();
+
+    let list_name_entry = gtk::Entry::new();
+    list_name_entry.set_hexpand(true);
+    list_name_entry.set_placeholder_text(Some("Club list name (optional)"));
+
+    let refresh_btn = gtk::Button::with_label("Refresh");
+    let save_btn = gtk::Button::with_label("Draft & Save Club List");
+    save_btn.add_css_class("retro-gold");
+
+    controls.append(&league_lbl);
+    controls.append(&league_combo);
+    controls.append(&list_name_entry);
+    controls.append(&refresh_btn);
+    controls.append(&save_btn);
+    panel.append(&controls);
+    page.append(&panel);
+
+    let summary_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let clubs_stat = gtk::Label::new(Some("0 CLUBS"));
+    clubs_stat.add_css_class("chip");
+    clubs_stat.add_css_class("chip-gold");
+    let season_chip = chip("ACTIVE SEASON", "attr-high");
+    let status_note = gtk::Label::new(Some("Select a league division and save clubs into a Target List."));
+    status_note.add_css_class("retro-dim");
+    status_note.set_hexpand(true);
+    status_note.set_xalign(0.0);
+    summary_bar.append(&clubs_stat);
+    summary_bar.append(&season_chip);
+    summary_bar.append(&status_note);
+    page.append(&summary_bar);
+
+    let excluded_bar = gtk::FlowBox::new();
+    excluded_bar.set_selection_mode(gtk::SelectionMode::None);
+    excluded_bar.set_row_spacing(4);
+    excluded_bar.set_column_spacing(6);
+    excluded_bar.set_visible(false);
+    page.append(&excluded_bar);
+
+    let scroll = gtk::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    let results_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    scroll.set_child(Some(&results_box));
+    page.append(&scroll);
+
+    let excluded_ids: Rc<RefCell<BTreeSet<EntityId>>> = Rc::new(RefCell::new(BTreeSet::new()));
+    let render_slot: Rc<RefCell<Option<Rc<dyn Fn(bool)>>>> = Rc::new(RefCell::new(None));
+
+    let render_preview: Rc<dyn Fn(bool)> = {
+        let state = state.clone();
+        let store = Rc::clone(&store);
+        let league_combo = league_combo.clone();
+        let list_name_entry = list_name_entry.clone();
+        let clubs_stat = clubs_stat.clone();
+        let status_note = status_note.clone();
+        let excluded_bar = excluded_bar.clone();
+        let results_box = results_box.clone();
+        let excluded_ids = Rc::clone(&excluded_ids);
+        let render_slot = Rc::clone(&render_slot);
+        Rc::new(move |save_to_list: bool| {
+            let Some(league) = league_combo.active_id().map(|s| s.to_string()) else {
+                return;
+            };
+            let clubs = state.clubs();
+            let all_ids = pick_clubs_for_league(&clubs, &league, true);
+            let id_map: HashMap<EntityId, &Entity> = clubs.iter().map(|c| (c.id, c)).collect();
+            let excl_ref = excluded_ids.borrow().clone();
+
+            while let Some(c) = excluded_bar.first_child() {
+                excluded_bar.remove(&c);
+            }
+            if excl_ref.is_empty() {
+                excluded_bar.set_visible(false);
+            } else {
+                excluded_bar.set_visible(true);
+                let lbl = gtk::Label::new(Some("EXCLUDED:"));
+                lbl.add_css_class("retro-section");
+                excluded_bar.insert(&lbl, -1);
+                for eid in &excl_ref {
+                    let cname = id_map
+                        .get(eid)
+                        .map(|c| c.name.as_str())
+                        .unwrap_or("Club");
+                    let restore_btn = gtk::Button::with_label(&format!("{cname} ×"));
+                    let ec = Rc::clone(&excluded_ids);
+                    let rs = Rc::clone(&render_slot);
+                    let rm_id = *eid;
+                    restore_btn.connect_clicked(move |_| {
+                        ec.borrow_mut().remove(&rm_id);
+                        if let Some(f) = rs.borrow().as_ref() {
+                            f(false);
+                        }
+                    });
+                    excluded_bar.insert(&restore_btn, -1);
+                }
+                let reset_btn = gtk::Button::with_label("Restore All");
+                reset_btn.add_css_class("retro-accent");
+                let ec = Rc::clone(&excluded_ids);
+                let rs = Rc::clone(&render_slot);
+                reset_btn.connect_clicked(move |_| {
+                    ec.borrow_mut().clear();
+                    if let Some(f) = rs.borrow().as_ref() {
+                        f(false);
+                    }
+                });
+                excluded_bar.insert(&reset_btn, -1);
+            }
+
+            let active_clubs: Vec<&Entity> = all_ids
+                .iter()
+                .filter(|id| !excl_ref.contains(id))
+                .filter_map(|id| id_map.get(id).copied())
+                .collect();
+
+            clubs_stat.set_text(&format!("{} CLUBS", active_clubs.len()));
+
+            while let Some(c) = results_box.first_child() {
+                results_box.remove(&c);
+            }
+            if active_clubs.is_empty() {
+                status_note.set_text(&format!("No clubs matched '{league}'."));
+                let empty = gtk::Label::new(Some("No matching clubs left (restore excluded clubs or select another league)."));
+                empty.add_css_class("retro-dim");
+                empty.set_margin_top(24);
+                results_box.append(&empty);
+                return;
+            }
+
+            for club in &active_clubs {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                row.add_css_class("club-draft-row");
+                let div = entity_league(club);
+                let rep = club.field("reputation").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let bal = club.field("finances.balance").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let title = gtk::Label::new(Some(&club.name));
+                title.add_css_class("retro-mono");
+                title.set_xalign(0.0);
+                title.set_hexpand(true);
+                let league_chip = chip(div, "attr-mid");
+                let meta_lbl = gtk::Label::new(Some(&format!("REP {rep:.0}  •  BAL {}", format_money_compact(bal))));
+                meta_lbl.add_css_class("retro-dim");
+                let rm_btn = gtk::Button::with_label("Exclude");
+                rm_btn.add_css_class("retro-danger");
+                let ec = Rc::clone(&excluded_ids);
+                let rs = Rc::clone(&render_slot);
+                let rm_id = club.id;
+                rm_btn.connect_clicked(move |_| {
+                    ec.borrow_mut().insert(rm_id);
+                    if let Some(f) = rs.borrow().as_ref() {
+                        f(false);
+                    }
+                });
+                row.append(&league_chip);
+                row.append(&title);
+                row.append(&meta_lbl);
+                row.append(&rm_btn);
+                results_box.append(&row);
+            }
+
+            if save_to_list {
+                let custom = list_name_entry.text().trim().to_owned();
+                let base_name = if custom.is_empty() {
+                    format!("{league} Clubs")
+                } else {
+                    custom
+                };
+                let detail = format!("{} club(s) from {league}.", active_clubs.len());
+                save_draft_target_list(
+                    &state,
+                    &store,
+                    EntityKind::Club,
+                    base_name,
+                    &active_clubs,
+                    &detail,
+                    &status_note,
+                    &list_name_entry,
+                );
+            } else {
+                status_note.set_text(&format!(
+                    "Preview ready: {} active-season club(s) in {league}.",
+                    active_clubs.len()
+                ));
+            }
+        })
+    };
+    *render_slot.borrow_mut() = Some(Rc::clone(&render_preview));
+
+    let rp_prev = Rc::clone(&render_preview);
+    refresh_btn.connect_clicked(move |_| rp_prev(false));
+    let rp_save = Rc::clone(&render_preview);
+    save_btn.connect_clicked(move |_| rp_save(true));
+
+    let rp_lg = Rc::clone(&render_preview);
+    let ec_lg = Rc::clone(&excluded_ids);
+    let sync_lg = Rc::clone(&syncing_leagues);
+    league_combo.connect_changed(move |_| {
+        if !sync_lg.get() {
+            ec_lg.borrow_mut().clear();
+            rp_lg(false);
+        }
+    });
+
+    let rp_swap = Rc::clone(&render_preview);
+    let rl_swap = Rc::clone(&rebuild_leagues);
+    let ec_swap = Rc::clone(&excluded_ids);
+    state.on_refresh_kinds(vec![crate::ChangeKind::BackendSwapped], move || {
+        ec_swap.borrow_mut().clear();
+        rl_swap();
+        rp_swap(false);
+    });
+
+    render_preview(false);
+}
+
+fn build_staff_draft(page: &gtk::Box, state: &AppState) {
+    let store = Rc::clone(&state.target_lists);
+
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    panel.add_css_class("retro-panel");
+    let hint = gtk::Label::new(Some(
+        "Select a club (filtered by league or search) and role to draft its entire backroom staff into a Staff Saved Target List.",
+    ));
+    hint.add_css_class("retro-dim");
+    hint.set_xalign(0.0);
+    hint.set_wrap(true);
+    panel.append(&hint);
+
+    let row1 = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let league_lbl = gtk::Label::new(Some("LEAGUE"));
+    league_lbl.add_css_class("retro-section");
+    let league_combo = gtk::ComboBoxText::new();
+    let club_search = gtk::SearchEntry::new();
+    club_search.set_placeholder_text(Some("Search club…"));
+    club_search.set_width_chars(16);
+    let club_lbl = gtk::Label::new(Some("CLUB"));
+    club_lbl.add_css_class("retro-section");
+    let club_combo = gtk::ComboBoxText::new();
+    club_combo.set_hexpand(true);
+    let role_lbl = gtk::Label::new(Some("ROLE"));
+    role_lbl.add_css_class("retro-section");
+    let role_combo = gtk::ComboBoxText::new();
+    for (id, label) in [
+        ("all", "All Roles"),
+        ("Manager", "Manager"),
+        ("Asst Manager", "Asst Manager"),
+        ("Coach", "Coach"),
+        ("GK Coach", "GK Coach"),
+        ("Fitness Coach", "Fitness Coach"),
+        ("Set Piece Coach", "Set Piece Coach"),
+        ("Scout", "Scout"),
+        ("Physio", "Physio"),
+        ("Director of Football", "Dir of Football"),
+        ("Head of Youth Dev", "Head of Youth"),
+        ("Data Analyst", "Data Analyst"),
+        ("Loan Manager", "Loan Manager"),
+        ("Sports Scientist", "Sports Scientist"),
+        ("Technical Director", "Technical Director"),
+    ] {
+        role_combo.append(Some(id), label);
+    }
+    role_combo.set_active_id(Some("all"));
+    row1.append(&league_lbl);
+    row1.append(&league_combo);
+    row1.append(&club_search);
+    row1.append(&club_lbl);
+    row1.append(&club_combo);
+    row1.append(&role_lbl);
+    row1.append(&role_combo);
+    panel.append(&row1);
+
+    let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let list_name_entry = gtk::Entry::new();
+    list_name_entry.set_hexpand(true);
+    list_name_entry.set_placeholder_text(Some("Staff list name (optional)"));
+    let refresh_btn = gtk::Button::with_label("Refresh");
+    let save_btn = gtk::Button::with_label("Draft & Save Staff List");
+    save_btn.add_css_class("retro-gold");
+    row2.append(&list_name_entry);
+    row2.append(&refresh_btn);
+    row2.append(&save_btn);
+    panel.append(&row2);
+    page.append(&panel);
+
+    let summary_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let club_stat = gtk::Label::new(Some("NO CLUB"));
+    club_stat.add_css_class("chip");
+    club_stat.add_css_class("attr-mid");
+    let staff_stat = gtk::Label::new(Some("0 STAFF"));
+    staff_stat.add_css_class("chip");
+    staff_stat.add_css_class("chip-gold");
+    let status_note = gtk::Label::new(Some("Select a club to preview and draft its staff."));
+    status_note.add_css_class("retro-dim");
+    status_note.set_hexpand(true);
+    status_note.set_xalign(0.0);
+    summary_bar.append(&club_stat);
+    summary_bar.append(&staff_stat);
+    summary_bar.append(&status_note);
+    page.append(&summary_bar);
+
+    let excluded_bar = gtk::FlowBox::new();
+    excluded_bar.set_selection_mode(gtk::SelectionMode::None);
+    excluded_bar.set_row_spacing(4);
+    excluded_bar.set_column_spacing(6);
+    excluded_bar.set_visible(false);
+    page.append(&excluded_bar);
+
+    let scroll = gtk::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    let results_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    scroll.set_child(Some(&results_box));
+    page.append(&scroll);
+
+    let syncing = Rc::new(std::cell::Cell::new(false));
+    let excluded_ids: Rc<RefCell<BTreeSet<EntityId>>> = Rc::new(RefCell::new(BTreeSet::new()));
+    let render_slot: Rc<RefCell<Option<Rc<dyn Fn(bool)>>>> = Rc::new(RefCell::new(None));
+
+    let rebuild_leagues: Rc<dyn Fn()> = {
+        let state = state.clone();
+        let league_combo = league_combo.clone();
+        let syncing = Rc::clone(&syncing);
+        Rc::new(move || {
+            syncing.set(true);
+            let prev = league_combo.active_id();
+            let clubs = state.clubs();
+            let mut leagues: Vec<String> = available_leagues(&clubs)
+                .into_iter()
+                .filter(|l| l != "Other Clubs")
+                .collect();
+            if leagues.is_empty() {
+                let players = state.players();
+                leagues = available_leagues(&players)
+                    .into_iter()
+                    .filter(|l| l != "Other Clubs")
+                    .collect();
+            }
+            league_combo.remove_all();
+            league_combo.append(Some("all"), "All Leagues");
+            for l in &leagues {
+                league_combo.append(Some(l), l);
+            }
+            if let Some(prev_id) = prev.filter(|id| id == "all" || leagues.iter().any(|l| l == id.as_str())) {
+                league_combo.set_active_id(Some(&prev_id));
+            } else if let Some(first) = leagues.first() {
+                league_combo.set_active_id(Some(first));
+            } else {
+                league_combo.set_active_id(Some("all"));
+            }
+            syncing.set(false);
+        })
+    };
+
+    let rebuild_clubs: Rc<dyn Fn()> = {
+        let state = state.clone();
+        let league_combo = league_combo.clone();
+        let club_search = club_search.clone();
+        let club_combo = club_combo.clone();
+        let syncing = Rc::clone(&syncing);
+        Rc::new(move || {
+            syncing.set(true);
+            let prev_club = club_combo.active_id();
+            let want_league = league_combo.active_id().map(|s| s.to_string()).unwrap_or_else(|| "all".into());
+            let query = fold_ascii(club_search.text().trim());
+
+            let clubs = state.clubs();
+            let staff = state.staff();
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for s in staff.iter() {
+                if let Some(FieldValue::String(cn)) = s.field("club_name") {
+                    let t = cn.trim();
+                    if !t.is_empty() {
+                        *counts.entry(t.to_owned()).or_insert(0) += 1;
+                    }
+                }
+            }
+
+            let club_rows: Vec<(String, usize, f64)> = if want_league != "all" {
+                let ids = pick_clubs_for_league(&clubs, &want_league, true);
+                let id_map: HashMap<EntityId, &Entity> = clubs.iter().map(|c| (c.id, c)).collect();
+                let mut rows: Vec<(String, usize, f64)> = ids
+                    .into_iter()
+                    .filter_map(|id| id_map.get(&id).copied())
+                    .filter_map(|c| {
+                        let n = counts.get(&c.name).copied().unwrap_or(0);
+                        if n == 0 {
+                            return None;
+                        }
+                        if !query.is_empty() && !fold_ascii(&c.name).contains(&query) {
+                            return None;
+                        }
+                        let rep = c.field("reputation").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                        Some((c.name.clone(), n, rep))
+                    })
+                    .collect();
+                if rows.is_empty() && !query.is_empty() {
+                    // If search didn't match within the picked league, match across all staff clubs.
+                    rows = counts
+                        .iter()
+                        .filter(|(cname, n)| **n > 0 && fold_ascii(cname).contains(&query))
+                        .map(|(cname, n)| (cname.clone(), *n, 0.0))
+                        .collect();
+                    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                }
+                rows
+            } else {
+                let rep_by_name: HashMap<&str, f64> = clubs
+                    .iter()
+                    .map(|c| (c.name.as_str(), c.field("reputation").and_then(FieldValue::as_f64).unwrap_or(0.0)))
+                    .collect();
+                let mut rows: Vec<(String, usize, f64)> = counts
+                    .into_iter()
+                    .filter(|(cname, n)| *n > 0 && (query.is_empty() || fold_ascii(cname).contains(&query)))
+                    .map(|(cname, n)| {
+                        let rep = rep_by_name.get(cname.as_str()).copied().unwrap_or(0.0);
+                        (cname, n, rep)
+                    })
+                    .collect();
+                rows.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| b.1.cmp(&a.1)).then_with(|| a.0.cmp(&b.0)));
+                rows.truncate(120);
+                rows
+            };
+
+            club_combo.remove_all();
+            for (cname, count, _) in &club_rows {
+                club_combo.append(Some(cname), &format!("{cname} ({count} staff)"));
+            }
+            if let Some(prev_id) = prev_club.filter(|id| club_rows.iter().any(|(c, _, _)| c == id.as_str())) {
+                club_combo.set_active_id(Some(&prev_id));
+            } else if let Some((first, _, _)) = club_rows.first() {
+                club_combo.set_active_id(Some(first));
+            }
+            syncing.set(false);
+        })
+    };
+
+    let render_preview: Rc<dyn Fn(bool)> = {
+        let state = state.clone();
+        let store = Rc::clone(&store);
+        let club_combo = club_combo.clone();
+        let role_combo = role_combo.clone();
+        let list_name_entry = list_name_entry.clone();
+        let club_stat = club_stat.clone();
+        let staff_stat = staff_stat.clone();
+        let status_note = status_note.clone();
+        let excluded_bar = excluded_bar.clone();
+        let results_box = results_box.clone();
+        let excluded_ids = Rc::clone(&excluded_ids);
+        let render_slot = Rc::clone(&render_slot);
+        Rc::new(move |save_to_list: bool| {
+            let Some(club_name) = club_combo.active_id().map(|s| s.to_string()) else {
+                club_stat.set_text("NO CLUB");
+                staff_stat.set_text("0 STAFF");
+                while let Some(c) = results_box.first_child() {
+                    results_box.remove(&c);
+                }
+                status_note.set_text("No matching clubs with staff found.");
+                return;
+            };
+            let role_id = role_combo.active_id().map(|s| s.to_string()).unwrap_or_else(|| "all".into());
+            let role_filter = (role_id != "all").then_some(role_id.as_str());
+
+            let staff = state.staff();
+            let all_ids = pick_staff_for_club(&staff, &club_name, role_filter);
+            let id_map: HashMap<EntityId, &Entity> = staff.iter().map(|s| (s.id, s)).collect();
+            let excl_ref = excluded_ids.borrow().clone();
+
+            while let Some(c) = excluded_bar.first_child() {
+                excluded_bar.remove(&c);
+            }
+            if excl_ref.is_empty() {
+                excluded_bar.set_visible(false);
+            } else {
+                excluded_bar.set_visible(true);
+                let lbl = gtk::Label::new(Some("EXCLUDED:"));
+                lbl.add_css_class("retro-section");
+                excluded_bar.insert(&lbl, -1);
+                for eid in &excl_ref {
+                    let sname = id_map.get(eid).map(|s| s.name.as_str()).unwrap_or("Staff");
+                    let restore_btn = gtk::Button::with_label(&format!("{sname} ×"));
+                    let ec = Rc::clone(&excluded_ids);
+                    let rs = Rc::clone(&render_slot);
+                    let rm_id = *eid;
+                    restore_btn.connect_clicked(move |_| {
+                        ec.borrow_mut().remove(&rm_id);
+                        if let Some(f) = rs.borrow().as_ref() {
+                            f(false);
+                        }
+                    });
+                    excluded_bar.insert(&restore_btn, -1);
+                }
+                let reset_btn = gtk::Button::with_label("Restore All");
+                reset_btn.add_css_class("retro-accent");
+                let ec = Rc::clone(&excluded_ids);
+                let rs = Rc::clone(&render_slot);
+                reset_btn.connect_clicked(move |_| {
+                    ec.borrow_mut().clear();
+                    if let Some(f) = rs.borrow().as_ref() {
+                        f(false);
+                    }
+                });
+                excluded_bar.insert(&reset_btn, -1);
+            }
+
+            let active_staff: Vec<&Entity> = all_ids
+                .iter()
+                .filter(|id| !excl_ref.contains(id))
+                .filter_map(|id| id_map.get(id).copied())
+                .collect();
+
+            club_stat.set_text(&club_name.to_uppercase());
+            staff_stat.set_text(&format!("{} STAFF", active_staff.len()));
+
+            while let Some(c) = results_box.first_child() {
+                results_box.remove(&c);
+            }
+            if active_staff.is_empty() {
+                status_note.set_text(&format!("No matching staff left for '{club_name}'."));
+                let empty = gtk::Label::new(Some("No matching staff left (restore excluded staff or pick All Roles)."));
+                empty.add_css_class("retro-dim");
+                empty.set_margin_top(24);
+                results_box.append(&empty);
+                return;
+            }
+
+            for member in &active_staff {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                row.add_css_class("club-draft-row");
+                let role = match member.field("role") {
+                    Some(FieldValue::String(r)) if !r.trim().is_empty() => r.as_str(),
+                    _ => "Staff",
+                };
+                let role_chip = chip(role, if role == "Manager" { "chip-gold" } else { "attr-mid" });
+                let name_lbl = gtk::Label::new(Some(&member.name));
+                name_lbl.add_css_class("retro-mono");
+                name_lbl.set_xalign(0.0);
+                name_lbl.set_hexpand(true);
+                let ca = member.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let pa = member.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let rating_lbl = gtk::Label::new(Some(&format!("CA {ca:.0}/{pa:.0}")));
+                rating_lbl.add_css_class("retro-dim");
+                let rm_btn = gtk::Button::with_label("Exclude");
+                rm_btn.add_css_class("retro-danger");
+                let ec = Rc::clone(&excluded_ids);
+                let rs = Rc::clone(&render_slot);
+                let rm_id = member.id;
+                rm_btn.connect_clicked(move |_| {
+                    ec.borrow_mut().insert(rm_id);
+                    if let Some(f) = rs.borrow().as_ref() {
+                        f(false);
+                    }
+                });
+                row.append(&role_chip);
+                row.append(&name_lbl);
+                row.append(&rating_lbl);
+                row.append(&rm_btn);
+                results_box.append(&row);
+            }
+
+            if save_to_list {
+                let custom = list_name_entry.text().trim().to_owned();
+                let base_name = if custom.is_empty() {
+                    if let Some(role) = role_filter {
+                        format!("{club_name} ({role})")
+                    } else {
+                        format!("{club_name} Staff")
+                    }
+                } else {
+                    custom
+                };
+                let detail = format!("{} staff member(s) from {club_name}.", active_staff.len());
+                save_draft_target_list(
+                    &state,
+                    &store,
+                    EntityKind::Staff,
+                    base_name,
+                    &active_staff,
+                    &detail,
+                    &status_note,
+                    &list_name_entry,
+                );
+            } else {
+                status_note.set_text(&format!(
+                    "Preview ready: {} staff member(s) at {club_name}.",
+                    active_staff.len()
+                ));
+            }
+        })
+    };
+    *render_slot.borrow_mut() = Some(Rc::clone(&render_preview));
+
+    rebuild_leagues();
+    rebuild_clubs();
+    render_preview(false);
+
+    let rp_prev = Rc::clone(&render_preview);
+    refresh_btn.connect_clicked(move |_| rp_prev(false));
+    let rp_save = Rc::clone(&render_preview);
+    save_btn.connect_clicked(move |_| rp_save(true));
+
+    {
+        let sync = Rc::clone(&syncing);
+        let rc = Rc::clone(&rebuild_clubs);
+        let ec = Rc::clone(&excluded_ids);
+        let rp = Rc::clone(&render_preview);
+        league_combo.connect_changed(move |_| {
+            if !sync.get() {
+                ec.borrow_mut().clear();
+                rc();
+                rp(false);
+            }
+        });
+    }
+    {
+        let rc = Rc::clone(&rebuild_clubs);
+        let ec = Rc::clone(&excluded_ids);
+        let rp = Rc::clone(&render_preview);
+        let trigger = debounce(std::time::Duration::from_millis(160), move || {
+            ec.borrow_mut().clear();
+            rc();
+            rp(false);
+        });
+        club_search.connect_search_changed(move |_| trigger());
+    }
+    {
+        let sync = Rc::clone(&syncing);
+        let ec = Rc::clone(&excluded_ids);
+        let rp = Rc::clone(&render_preview);
+        club_combo.connect_changed(move |_| {
+            if !sync.get() {
+                ec.borrow_mut().clear();
+                rp(false);
+            }
+        });
+    }
+    {
+        let ec = Rc::clone(&excluded_ids);
+        let rp = Rc::clone(&render_preview);
+        role_combo.connect_changed(move |_| {
+            ec.borrow_mut().clear();
+            rp(false);
+        });
+    }
+    {
+        let ec = Rc::clone(&excluded_ids);
+        let rl = Rc::clone(&rebuild_leagues);
+        let rc = Rc::clone(&rebuild_clubs);
+        let rp = Rc::clone(&render_preview);
+        state.on_refresh_kinds(vec![crate::ChangeKind::BackendSwapped], move || {
+            ec.borrow_mut().clear();
+            rl();
+            rc();
+            rp(false);
+        });
+    }
 }

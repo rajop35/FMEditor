@@ -94,7 +94,7 @@ fn set_all_attributes(state: &AppState, entity_id: EntityId, target: f64) {
                     if frozen_value == value {
                         continue;
                     }
-                    freezes.add(FreezeRule { entity_id, field: path.clone(), value });
+                    freezes.add(FreezeRule::for_entity(&entity, path.clone(), value));
                     freeze_rules_updated = true;
                 }
             }
@@ -145,7 +145,7 @@ fn toggle_entity_freeze(state: &AppState, entity_id: EntityId) {
     } else {
         let mut freezes = state.freezes.borrow_mut();
         for (path, value) in &targets {
-            freezes.add(FreezeRule { entity_id, field: path.clone(), value: value.clone() });
+            freezes.add(FreezeRule::for_entity(&entity, path.clone(), value.clone()));
         }
     }
 
@@ -173,7 +173,13 @@ fn update_freeze_button(button: &gtk::Button, entity: &Entity, state: &AppState)
 
 fn freeze_fields(entity: &Entity) -> Vec<(FieldPath, FieldValue)> {
     let mut fields = attr_20_fields(entity, false);
-    for name in ["attributes.ca", "attributes.pa"] {
+    for name in [
+        "footedness.left",
+        "footedness.right",
+        "attributes.ca",
+        "attributes.pa",
+        "attributes.rca",
+    ] {
         let path = FieldPath::from(name);
         if let Some(value) = entity.fields.get(&path) {
             fields.push((path, value.clone()));

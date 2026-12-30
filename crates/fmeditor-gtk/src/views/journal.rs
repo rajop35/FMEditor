@@ -252,17 +252,18 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let st_fm = state.clone();
     let s_fm = status.clone();
     freeze_mod_btn.connect_clicked(move |_| {
+        let backend = st_fm.backend();
         let batches = st_fm.journal.borrow().batches().to_vec();
         let mut count = 0usize;
         {
             let mut mgr = st_fm.freezes.borrow_mut();
             for batch in batches {
                 for ch in batch.changes {
-                    mgr.add(fmeditor_core::freeze::FreezeRule {
-                        entity_id: ch.entity_id,
-                        field: ch.field,
-                        value: ch.after,
-                    });
+                    let rule = match backend.get_entity(ch.entity_id) {
+                        Ok(ent) => fmeditor_core::freeze::FreezeRule::for_entity(&ent, ch.field, ch.after),
+                        Err(_) => fmeditor_core::freeze::FreezeRule::new(ch.entity_id, ch.field, ch.after),
+                    };
+                    mgr.add(rule);
                     count += 1;
                 }
             }

@@ -1,4 +1,7 @@
-use crate::model::{Entity, EntityId, EntityKind, FieldPath, FieldValue};
+use crate::{
+    freeze::FreezeRule,
+    model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use thiserror::Error;
@@ -60,4 +63,35 @@ pub trait GameBackend: Send + Sync {
     fn read_fields(&self, id: EntityId, fields: &[FieldPath]) -> Result<BTreeMap<FieldPath, FieldValue>, BackendError>;
     fn apply_changes(&self, id: EntityId, expected: &BTreeMap<FieldPath, FieldValue>, changes: &BTreeMap<FieldPath, FieldValue>) -> Result<(), BackendError>;
     fn apply_batch(&self, changes: &BTreeMap<EntityId, (BTreeMap<FieldPath, FieldValue>, BTreeMap<FieldPath, FieldValue>)>) -> Result<(), BackendError>;
+
+    /// Enforces freeze rules by reading current values per entity and immediately restoring
+    /// drifted fields without an expected-value race guard so concurrent in-game changes on
+    /// one entity cannot abort restoring other frozen entities. Returns restored entity count.
+    fn enforce_freezes(&self, rules: &[FreezeRule]) -> usize {
+        if !matches!(self.mode(), BackendMode::Demo | BackendMode::LiveReadWrite) || rules.is_empty() {
+            return 0;
+        }
+        let mut by_entity: BTreeMap<EntityId, Vec<&FreezeRule>> = BTreeMap::new();
+        for rule in rules {
+            by_entity.entry(rule.entity_id).or_default().push(rule);
+        }
+        let empty_expected = BTreeMap::new();
+        let mut restored_entities = 0usize;
+        for (id, entity_rules) in by_entity {
+            let fields: Vec<FieldPath> = entity_rules.iter().map(|r| r.field.clone()).collect();
+            let Ok(actual) = self.read_fields(id, &fields) else {
+                continue;
+            };
+            let mut changes = BTreeMap::new();
+            for rule in entity_rules {
+                if actual.get(&rule.field) != Some(&rule.value) {
+                    changes.insert(rule.field.clone(), rule.value.clone());
+                }
+            }
+            if !changes.is_empty() && self.apply_changes(id, &empty_expected, &changes).is_ok() {
+                restored_entities += 1;
+            }
+        }
+        restored_entities
+    }
 }

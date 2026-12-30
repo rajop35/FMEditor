@@ -385,7 +385,13 @@ pub fn entity_league(entity: &Entity) -> &str {
     }
     let cname = match entity.field("club_name") {
         Some(FieldValue::String(s)) => s.as_str(),
-        _ => "",
+        _ => {
+            if entity.kind == crate::model::EntityKind::Club {
+                entity.name.as_str()
+            } else {
+                ""
+            }
+        }
     };
     if cname.is_empty() {
         return "Other Clubs";
@@ -609,6 +615,95 @@ pub fn pick_balanced_players_for_league(
     }
 }
 
+/// Picks all clubs belonging to `league` in the active season.
+/// In Live FM26 mode, membership comes strictly from the save's live `league` field
+/// (`club+0x18 -> senior_team+0x50 -> comp+0x40`), so promoted/relegated clubs update automatically
+/// every season without caps. Demo mode uses `classify_club_league` + top-division heuristics.
+pub fn pick_clubs_for_league(
+    clubs: &[Entity],
+    league: &str,
+    cap_top_division: bool,
+) -> Vec<EntityId> {
+    let live_mode = has_live_leagues(clubs);
+    let mut matched: Vec<&Entity> = clubs
+        .iter()
+        .filter(|club| {
+            if club.name.trim().is_empty() {
+                return false;
+            }
+            if !live_mode && !is_first_division_club(&club.name) {
+                return false;
+            }
+            entity_league(club) == league
+        })
+        .collect();
+
+    matched.sort_by(|a, b| {
+        let rep_b = b.field("reputation").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        let rep_a = a.field("reputation").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        let bal_b = b.field("finances.balance").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        let bal_a = a.field("finances.balance").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        rep_b
+            .total_cmp(&rep_a)
+            .then_with(|| bal_b.total_cmp(&bal_a))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    if cap_top_division && !live_mode {
+        if let Some(cap) = league_first_division_cap(league) {
+            matched.truncate(cap);
+        }
+    }
+    matched.into_iter().map(|c| c.id).collect()
+}
+
+/// Picks all staff members employed by `club_name`, optionally filtered by primary role
+/// (case-insensitive trimmed equality), sorted by CA descending then PA descending.
+pub fn pick_staff_for_club(
+    staff: &[Entity],
+    club_name: &str,
+    role_filter: Option<&str>,
+) -> Vec<EntityId> {
+    let target_club = club_name.trim();
+    if target_club.is_empty() {
+        return Vec::new();
+    }
+    let target_role = role_filter.map(str::trim).filter(|r| !r.is_empty());
+
+    let mut matched: Vec<&Entity> = staff
+        .iter()
+        .filter(|member| {
+            let Some(FieldValue::String(mc)) = member.field("club_name") else {
+                return false;
+            };
+            if !mc.trim().eq_ignore_ascii_case(target_club) {
+                return false;
+            }
+            if let Some(want_role) = target_role {
+                let Some(FieldValue::String(role)) = member.field("role") else {
+                    return false;
+                };
+                if !role.trim().eq_ignore_ascii_case(want_role) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    matched.sort_by(|a, b| {
+        let ca_b = b.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        let ca_a = a.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        let pa_b = b.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        let pa_a = a.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+        ca_b.total_cmp(&ca_a)
+            .then_with(|| pa_b.total_cmp(&pa_a))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    matched.into_iter().map(|s| s.id).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,5 +920,57 @@ mod tests {
         assert!(!is_first_division_club("Real Madrid Castilla"));
         assert!(!is_first_division_club("Barcelona Women"));
         assert_eq!(classify_club_league("Barcelona U19"), "Other Clubs");
+    }
+
+    #[test]
+    fn pick_clubs_for_league_uses_exact_live_division_and_sorts() {
+        let make_club = |id: u32, name: &str, league: Option<&str>, rep: i32| -> Entity {
+            let mut fields = BTreeMap::new();
+            fields.insert(FieldPath::from("reputation"), FieldValue::I32(rep));
+            if let Some(l) = league {
+                fields.insert(FieldPath::from("league"), FieldValue::String(l.into()));
+            }
+            Entity {
+                id: EntityId(id),
+                kind: EntityKind::Club,
+                name: name.into(),
+                fields,
+            }
+        };
+
+        // Live save: Burney & Leeds in Premier League, Leicester relegated to Championship
+        let clubs = vec![
+            make_club(1, "Leicester", Some("Sky Bet Championship"), 7200),
+            make_club(2, "Arsenal", Some("Premier League"), 9000),
+            make_club(3, "Burnley", Some("Premier League"), 7100),
+            make_club(4, "Liverpool", Some("Premier League"), 9200),
+        ];
+        let epl = pick_clubs_for_league(&clubs, "Premier League", true);
+        assert_eq!(epl, vec![EntityId(4), EntityId(2), EntityId(3)]);
+    }
+
+    #[test]
+    fn pick_staff_for_club_filters_by_club_and_role_sorted_by_ca() {
+        let make_staff = |id: u32, name: &str, club: &str, role: &str, ca: u8| -> Entity {
+            let mut fields = BTreeMap::new();
+            fields.insert(FieldPath::from("club_name"), FieldValue::String(club.into()));
+            fields.insert(FieldPath::from("role"), FieldValue::String(role.into()));
+            fields.insert(FieldPath::from("attributes.ca"), FieldValue::U8(ca));
+            fields.insert(FieldPath::from("attributes.pa"), FieldValue::U8(ca + 5));
+            Entity {
+                id: EntityId(id),
+                kind: EntityKind::Staff,
+                name: name.into(),
+                fields,
+            }
+        };
+        let staff = vec![
+            make_staff(1, "Pep", "Man City", "Manager", 190),
+            make_staff(2, "Assistant", "Man City", "Coach", 160),
+            make_staff(3, "Scout A", "Man City", "Scout", 170),
+            make_staff(4, "Flick", "Barcelona", "Manager", 180),
+        ];
+        assert_eq!(pick_staff_for_club(&staff, "Man City", None), vec![EntityId(1), EntityId(3), EntityId(2)]);
+        assert_eq!(pick_staff_for_club(&staff, "Man City", Some("Manager")), vec![EntityId(1)]);
     }
 }
