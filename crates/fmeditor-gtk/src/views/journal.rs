@@ -22,12 +22,16 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     freeze_mod_btn.set_tooltip_text(Some("Lock every field modified in the current session journal"));
     let reapply_freeze_btn = gtk::Button::with_label("Re-Apply Freezes");
     reapply_freeze_btn.set_tooltip_text(Some("Push all saved Freeze rules back to the active game"));
+    let clear_freezes_btn = gtk::Button::with_label("Clear All Freezes");
+    clear_freezes_btn.add_css_class("retro-danger");
+    clear_freezes_btn.set_tooltip_text(Some("Remove all active freeze rules from the current profile"));
     controls.append(&undo_btn);
     controls.append(&redo_btn);
     controls.append(&cp_entry);
     controls.append(&cp_btn);
     controls.append(&freeze_mod_btn);
     controls.append(&reapply_freeze_btn);
+    controls.append(&clear_freezes_btn);
     page.append(&controls);
 
     // Export row
@@ -87,7 +91,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let freeze_list = freeze_list.clone();
         let status_lbl = status.clone();
         Rc::new(move || {
-            // History
+            const MAX_VISIBLE_HISTORY: usize = 100;
+            const MAX_VISIBLE_FREEZES: usize = 150;
+
+            // History (capped to newest 100 batches to prevent unbounded GTK widget growth)
             while let Some(c) = history_list.first_child() {
                 history_list.remove(&c);
             }
@@ -98,7 +105,17 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 empty.set_margin_top(16);
                 history_list.append(&empty);
             } else {
-                for batch in batches.iter().rev() {
+                let total_batches = batches.len();
+                if total_batches > MAX_VISIBLE_HISTORY {
+                    let hdr = gtk::Label::new(Some(&format!(
+                        "Showing newest {MAX_VISIBLE_HISTORY} of {total_batches} batch(es) (export JSONL for full history)."
+                    )));
+                    hdr.add_css_class("retro-dim");
+                    hdr.set_xalign(0.0);
+                    hdr.set_margin_start(6);
+                    history_list.append(&hdr);
+                }
+                for batch in batches.iter().rev().take(MAX_VISIBLE_HISTORY) {
                     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                     row.set_margin_top(4);
                     row.set_margin_bottom(4);
@@ -186,18 +203,36 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 }
             }
 
-            // Freezes
+            // Freezes (capped to 150 visible rows — never build 58k GTK widgets on the UI thread!)
             while let Some(c) = freeze_list.first_child() {
                 freeze_list.remove(&c);
             }
-            let rules = state.freezes.borrow().rules.clone();
-            if rules.is_empty() {
+            let total_rules = state.freezes.borrow().rules.len();
+            if total_rules == 0 {
                 let empty = gtk::Label::new(Some("No active freeze rules. Click Lock next to any attribute to freeze it."));
                 empty.add_css_class("retro-dim");
                 empty.set_margin_top(16);
                 freeze_list.append(&empty);
             } else {
-                for rule in rules {
+                let summary = gtk::Label::new(Some(&format!(
+                    "Showing {} of {total_rules} active freeze rule(s) — capped for fast UI & low RAM.",
+                    total_rules.min(MAX_VISIBLE_FREEZES)
+                )));
+                summary.add_css_class("retro-dim");
+                summary.set_xalign(0.0);
+                summary.set_margin_top(6);
+                summary.set_margin_start(6);
+                freeze_list.append(&summary);
+
+                let visible: Vec<_> = state
+                    .freezes
+                    .borrow()
+                    .rules
+                    .iter()
+                    .take(MAX_VISIBLE_FREEZES)
+                    .cloned()
+                    .collect();
+                for rule in visible {
                     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                     row.set_margin_top(4);
                     row.set_margin_bottom(4);
@@ -230,9 +265,34 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         })
     };
 
-    render();
+    // Lazy visibility rendering: never rebuild Journal widgets while viewing other tabs!
+    let dirty = Rc::new(std::cell::Cell::new(true));
+    let render_on_map = Rc::clone(&render);
+    let dirty_on_map = Rc::clone(&dirty);
+    page.connect_map(move |_| {
+        if dirty_on_map.replace(false) {
+            render_on_map();
+        }
+    });
     let render_ref = Rc::clone(&render);
-    state.on_refresh(move || render_ref());
+    let dirty_ref = Rc::clone(&dirty);
+    let page_vis = page.clone();
+    state.on_refresh_kinds(
+        vec![
+            crate::ChangeKind::Journal,
+            crate::ChangeKind::Freezes,
+            crate::ChangeKind::Entities,
+            crate::ChangeKind::BackendSwapped,
+        ],
+        move || {
+            if page_vis.is_mapped() {
+                dirty_ref.set(false);
+                render_ref();
+            } else {
+                dirty_ref.set(true);
+            }
+        },
+    );
 
     // Buttons wiring
     let st_u = state.clone();
@@ -254,28 +314,40 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     freeze_mod_btn.connect_clicked(move |_| {
         let backend = st_fm.backend();
         let batches = st_fm.journal.borrow().batches().to_vec();
-        let mut count = 0usize;
-        {
-            let mut mgr = st_fm.freezes.borrow_mut();
-            for batch in batches {
-                for ch in batch.changes {
-                    let rule = match backend.get_entity(ch.entity_id) {
-                        Ok(ent) => fmeditor_core::freeze::FreezeRule::for_entity(&ent, ch.field, ch.after),
-                        Err(_) => fmeditor_core::freeze::FreezeRule::new(ch.entity_id, ch.field, ch.after),
-                    };
-                    mgr.add(rule);
-                    count += 1;
-                }
+        let mut incoming = Vec::new();
+        for batch in batches {
+            for ch in batch.changes {
+                let rule = match backend.get_entity(ch.entity_id) {
+                    Ok(ent) => fmeditor_core::freeze::FreezeRule::for_entity(&ent, ch.field, ch.after),
+                    Err(_) => fmeditor_core::freeze::FreezeRule::new(ch.entity_id, ch.field, ch.after),
+                };
+                incoming.push(rule);
             }
         }
-        if count == 0 {
+        if incoming.is_empty() {
             s_fm.set_text("No modified fields in journal yet.");
             return;
         }
+        let count = st_fm.freezes.borrow_mut().upsert_batch(incoming);
         let _ = st_fm.persist_freezes_safe();
         let msg = format!("Locked {count} modified field(s) into per-save freeze profile.");
         s_fm.set_text(&msg);
         st_fm.notify_kind(crate::ChangeKind::Freezes, &msg);
+    });
+
+    let st_cf = state.clone();
+    let s_cf = status.clone();
+    clear_freezes_btn.connect_clicked(move |_| {
+        let removed = st_cf.freezes.borrow().rules.len();
+        if removed == 0 {
+            s_cf.set_text("No active freeze rules to clear.");
+            return;
+        }
+        st_cf.freezes.borrow_mut().clear();
+        let _ = st_cf.persist_freezes_safe();
+        let msg = format!("Cleared {removed} active freeze rule(s).");
+        s_cf.set_text(&msg);
+        st_cf.notify_kind(crate::ChangeKind::Freezes, &msg);
     });
 
     let st_rf = state.clone();
@@ -318,7 +390,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             None => format!("[CHECKPOINT] '{name}' saved to disk."),
         };
         s_cp.set_text(&msg);
-        st_cp.notify_kind(crate::ChangeKind::Status, &msg);
+        st_cp.notify_kind(crate::ChangeKind::Journal, &msg);
     });
 
     // Exports

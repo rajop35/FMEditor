@@ -234,6 +234,7 @@ pub enum ChangeKind {
     EntityUpdated(EntityId),
     TargetLists,
     Freezes,
+    Journal,
     Status,
 }
 
@@ -244,6 +245,10 @@ pub struct AppState {
     pub diag_log: DiagLog,
     pub journal: Rc<RefCell<EditJournal>>,
     pub freezes: Rc<RefCell<FreezeManager>>,
+    /// Immutable snapshot shared with the 500ms freeze worker so background ticks NEVER
+    /// deep-clone tens of thousands of `FreezeRule` structs on the GTK main thread.
+    freeze_snapshot: Rc<RefCell<Arc<Vec<FreezeRule>>>>,
+    freeze_save_tx: async_channel::Sender<(std::path::PathBuf, String, Arc<Vec<FreezeRule>>)>,
     pub target_lists: Rc<RefCell<TargetListStore>>,
     list_save_tx: async_channel::Sender<(std::path::PathBuf, TargetListStore)>,
     resync_in_flight: Rc<std::cell::Cell<bool>>,
@@ -424,6 +429,7 @@ impl AppState {
                 let c3 = mgr.rebind_by_uid(&new_pool.clubs);
                 c1 || c2 || c3
             };
+            self.refresh_freeze_snapshot();
             if rebound || pruned > 0 {
                 let _ = self.persist_freezes_safe();
             }
@@ -723,24 +729,39 @@ impl AppState {
         None
     }
 
+    /// Rebuilds the shared `Arc<Vec<FreezeRule>>` snapshot read by the 500ms freeze timer.
+    pub fn refresh_freeze_snapshot(&self) -> Arc<Vec<FreezeRule>> {
+        let snap = Arc::new(self.freezes.borrow().rules.clone());
+        *self.freeze_snapshot.borrow_mut() = Arc::clone(&snap);
+        snap
+    }
+
     pub fn persist_freezes_safe(&self) -> Option<String> {
         let fp = self.active_save_fingerprint.borrow().clone();
         let path = fmeditor_core::freeze::default_freeze_path(&fp)?;
-        let is_live = matches!(
-            self.backend().mode(),
-            BackendMode::LiveReadWrite | BackendMode::LiveReadOnly
-        );
-        let mut mgr = self.freezes.borrow_mut();
-        mgr.save_fingerprint = fp.clone();
-        let err = mgr.save(&path).err().map(|e| format!("freeze save failed: {e}"));
-        if is_live && fp != "live-fm26" {
-            if let Some(live_path) = fmeditor_core::freeze::default_live_freeze_path() {
-                let mut mirror = mgr.clone();
-                mirror.save_fingerprint = "live-fm26".into();
-                let _ = mirror.save(&live_path);
+        let snap = {
+            let mut mgr = self.freezes.borrow_mut();
+            mgr.save_fingerprint = fp.clone();
+            Arc::new(mgr.rules.clone())
+        };
+        *self.freeze_snapshot.borrow_mut() = Arc::clone(&snap);
+        // Serialize and write off the GTK main thread (coalesced so rapid edits only write once).
+        if let Err(err) = self.freeze_save_tx.try_send((path.clone(), fp.clone(), Arc::clone(&snap))) {
+            match err {
+                async_channel::TrySendError::Full(_) => {
+                    let msg = "freeze background writer busy — latest snapshot will retry on next change".to_owned();
+                    return Some(msg);
+                }
+                async_channel::TrySendError::Closed(_) => {
+                    let mgr = FreezeManager {
+                        save_fingerprint: fp,
+                        rules: (*snap).clone(),
+                    };
+                    return mgr.save(&path).err().map(|e| format!("freeze save failed: {e}"));
+                }
             }
         }
-        err
+        None
     }
 
     pub fn commit_batch(
@@ -909,7 +930,7 @@ impl AppState {
 
 struct FreezeTick {
     backend: Arc<dyn GameBackend>,
-    rules: Vec<FreezeRule>,
+    rules: Arc<Vec<FreezeRule>>,
 }
 
 fn start_freeze_worker() -> std::io::Result<async_channel::Sender<FreezeTick>> {
@@ -1038,6 +1059,37 @@ fn build_ui(app: &adw::Application) {
             .ok();
     }
 
+    let (freeze_save_tx, freeze_save_rx) =
+        async_channel::bounded::<(std::path::PathBuf, String, Arc<Vec<FreezeRule>>)>(16);
+    {
+        let log_writer = diag_log.clone();
+        std::thread::Builder::new()
+            .name("fmeditor-freeze-save".into())
+            .spawn(move || {
+                while let Ok(item) = freeze_save_rx.recv_blocking() {
+                    let mut latest = item;
+                    // Drain intermediate snapshots so rapid template applies only serialize TOML once.
+                    while let Ok(newer) = freeze_save_rx.try_recv() {
+                        latest = newer;
+                    }
+                    let (path, fp, rules) = latest;
+                    let mgr = FreezeManager {
+                        save_fingerprint: fp,
+                        rules: (*rules).clone(),
+                    };
+                    if let Err(err) = mgr.save(&path) {
+                        log_writer.error(
+                            "Freeze",
+                            format!("Failed to persist freeze rules to {}: {err}", path.display()),
+                            "Check disk space and write permissions under ~/.local/share/fmeditor/freezes.",
+                        );
+                    }
+                }
+            })
+            .ok();
+    }
+    let initial_freeze_snapshot = Arc::new(freezes.rules.clone());
+
     let target_lists = default_target_lists_path()
         .and_then(|path| match TargetListStore::load(&path) {
             Ok(store) => Some(store),
@@ -1058,6 +1110,8 @@ fn build_ui(app: &adw::Application) {
         diag_log: diag_log.clone(),
         journal: Rc::new(RefCell::new(journal)),
         freezes: Rc::new(RefCell::new(freezes)),
+        freeze_snapshot: Rc::new(RefCell::new(initial_freeze_snapshot)),
+        freeze_save_tx,
         target_lists: Rc::new(RefCell::new(target_lists)),
         list_save_tx,
         resync_in_flight: Rc::new(std::cell::Cell::new(false)),
@@ -1139,9 +1193,9 @@ fn build_ui(app: &adw::Application) {
     header.pack_end(&save_pill);
     header.pack_end(&game_pill);
 
-    // Freeze drift checks run off the GTK thread; only the latest snapshot is queued.
+    // Freeze drift checks run off the GTK thread; only the latest Arc snapshot is queued.
     let backend_cell = Rc::clone(&state.backend);
-    let manager = Rc::clone(&state.freezes);
+    let freeze_snap_cell = Rc::clone(&state.freeze_snapshot);
     let freeze_pill_timer = freeze_pill.clone();
     let freeze_sender = match start_freeze_worker() {
         Ok(sender) => Some(sender),
@@ -1154,7 +1208,7 @@ fn build_ui(app: &adw::Application) {
     let st_timer = state.clone();
     glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
         let backend = Arc::clone(&backend_cell.borrow());
-        let rules = manager.borrow().rules.clone();
+        let rules = Arc::clone(&freeze_snap_cell.borrow());
         if backend.needs_resync() {
             freeze_pill_timer.set_text(&format!("{} Pause (Re-sync)", rules.len()));
             st_timer.trigger_resync();
@@ -1168,10 +1222,10 @@ fn build_ui(app: &adw::Application) {
         if rules.is_empty() {
             freeze_pill_timer.remove_css_class("led-freeze");
             freeze_pill_timer.add_css_class("led-freeze-idle");
-        } else {
-            freeze_pill_timer.remove_css_class("led-freeze-idle");
-            freeze_pill_timer.add_css_class("led-freeze");
+            return glib::ControlFlow::Continue;
         }
+        freeze_pill_timer.remove_css_class("led-freeze-idle");
+        freeze_pill_timer.add_css_class("led-freeze");
         if let Some(sender) = &freeze_sender {
             let tick = FreezeTick { backend, rules };
             match sender.try_send(tick) {

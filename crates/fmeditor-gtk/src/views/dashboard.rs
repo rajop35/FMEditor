@@ -37,8 +37,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let mem_val_ref = mem_val.clone();
     let save_card_ref = save_card.clone();
     let save_val_ref = save_val.clone();
-    state.on_refresh(move || {
-        let mode = st_conn.backend().mode();
+    state.on_refresh_kinds(
+        vec![crate::ChangeKind::BackendSwapped, crate::ChangeKind::Status],
+        move || {
+            let mode = st_conn.backend().mode();
         match *st_conn.detected_pid.borrow() {
             Some(pid) => {
                 set_conn_state(&proc_card_ref, &proc_val_ref, &format!("PID {pid}"), "conn-ok", "conn-val-ok");
@@ -99,10 +101,18 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         s_val_ref.set_text(&be.entity_count(EntityKind::Staff).to_string());
     });
     let st_counts = state.clone();
-    state.on_refresh(move || {
+    state.on_refresh_kinds(
+        vec![
+            crate::ChangeKind::BackendSwapped,
+            crate::ChangeKind::Entities,
+            crate::ChangeKind::Freezes,
+            crate::ChangeKind::Journal,
+        ],
+        move || {
             j_val.set_text(&st_counts.journal.borrow().batches().len().to_string());
             f_val.set_text(&st_counts.freezes.borrow().rules.len().to_string());
-    });
+        },
+    );
 
     // Live process discovery panel
     let proc_panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -263,11 +273,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     let render_saves_on_refresh = Rc::clone(&render_saves);
     let saves_on_refresh = Rc::clone(&last_saves);
-    state.on_refresh(move || {
-        if !saves_on_refresh.borrow().is_empty() {
-            render_saves_on_refresh();
-        }
-    });
+    state.on_refresh_kinds(
+        vec![crate::ChangeKind::BackendSwapped, crate::ChangeKind::Status],
+        move || {
+            if !saves_on_refresh.borrow().is_empty() {
+                render_saves_on_refresh();
+            }
+        },
+    );
 
     let st_save = state.clone();
     let list_cb = save_list.clone();
@@ -451,6 +464,7 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
                 }
             }
         }
+        st_link.refresh_freeze_snapshot();
         link_btn_cb.set_label("Linked");
         link_btn_cb.add_css_class("retro-accent");
         status_link.set_text(&format!(

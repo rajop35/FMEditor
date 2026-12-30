@@ -221,12 +221,31 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     };
 
     let render_members: Rc<dyn Fn()>;
+    let last_combo_sig: Rc<RefCell<Vec<(String, usize, Option<EntityKind>)>>> = Rc::new(RefCell::new(Vec::new()));
     let render_combo: Rc<dyn Fn()> = {
         let store = Rc::clone(&store);
         let list_combo = list_combo.clone();
         let active_list_name = Rc::clone(&active_list_name);
         let syncing_combo = Rc::clone(&syncing_combo);
+        let last_sig = Rc::clone(&last_combo_sig);
         Rc::new(move || {
+            let sig: Vec<(String, usize, Option<EntityKind>)> = store
+                .borrow()
+                .lists
+                .iter()
+                .map(|l| (l.name.clone(), l.entries.len(), l.kind))
+                .collect();
+            let active_id = active_list_name.borrow().clone();
+            if *last_sig.borrow() == sig {
+                syncing_combo.set(true);
+                match active_id.as_deref() {
+                    Some(name) => list_combo.set_active_id(Some(name)),
+                    None => list_combo.set_active_id(Some("__none__")),
+                };
+                syncing_combo.set(false);
+                return;
+            }
+            *last_sig.borrow_mut() = sig;
             syncing_combo.set(true);
             list_combo.remove_all();
             list_combo.append(Some("__none__"), "— No list selected (Filter mode) —");
@@ -241,7 +260,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     ),
                 );
             }
-            match active_list_name.borrow().as_deref() {
+            match active_id.as_deref() {
                 Some(name) => list_combo.set_active_id(Some(name)),
                 None => list_combo.set_active_id(Some("__none__")),
             };
@@ -1115,25 +1134,23 @@ fn template_card(
             &preview,
             Rc::new(move || match st_ok.commit_batch(format!("Template: {tpl_name}"), &tx) {
                 Ok(n) => {
-                    let mut frozen_count = 0usize;
                     if auto_freeze {
                         let backend = st_ok.backend();
-                        let mut mgr = st_ok.freezes.borrow_mut();
+                        let mut incoming = Vec::new();
                         for eid in &freeze_ids {
                             if let Ok(fresh) = backend.get_entity(*eid) {
                                 for (path, val) in &fresh.fields {
                                     if path.0.starts_with("attributes.") || path.0.starts_with("footedness.") {
-                                        mgr.add(fmeditor_core::freeze::FreezeRule::for_entity(
+                                        incoming.push(fmeditor_core::freeze::FreezeRule::for_entity(
                                             &fresh,
                                             path.clone(),
                                             val.clone(),
                                         ));
-                                        frozen_count += 1;
                                     }
                                 }
                             }
                         }
-                        drop(mgr);
+                        let frozen_count = st_ok.freezes.borrow_mut().upsert_batch(incoming);
                         let _ = st_ok.persist_freezes_safe();
                         st_ok.notify_kind(
                             crate::ChangeKind::Freezes,

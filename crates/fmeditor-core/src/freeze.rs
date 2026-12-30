@@ -51,6 +51,49 @@ impl FreezeManager {
         self.rules.retain(|r| r.entity_id != id || &r.field != field);
     }
 
+    /// Inserts or replaces many freeze rules in `O(N + M)` time instead of calling `add()`
+    /// in a loop (`O(N * M)` linear scans). Deduplicates by `(entity_id, field)` and, when a
+    /// positive UID is present, by `(kind, uid, field)`. Returns the number of rules processed.
+    pub fn upsert_batch(&mut self, incoming: impl IntoIterator<Item = FreezeRule>) -> usize {
+        let mut by_entity: HashMap<(EntityId, FieldPath), usize> = HashMap::with_capacity(self.rules.len());
+        let mut by_uid: HashMap<(Option<EntityKind>, i64, FieldPath), usize> = HashMap::with_capacity(self.rules.len());
+        for (idx, r) in self.rules.iter().enumerate() {
+            by_entity.insert((r.entity_id, r.field.clone()), idx);
+            if let Some(uid) = r.uid.filter(|&u| u > 0) {
+                by_uid.insert((r.kind, uid, r.field.clone()), idx);
+            }
+        }
+        let mut processed = 0usize;
+        for rule in incoming {
+            processed += 1;
+            let ent_key = (rule.entity_id, rule.field.clone());
+            let uid_key = rule.uid.filter(|&u| u > 0).map(|u| (rule.kind, u, rule.field.clone()));
+            let existing_idx = by_entity
+                .get(&ent_key)
+                .copied()
+                .or_else(|| uid_key.as_ref().and_then(|k| by_uid.get(k).copied()));
+            if let Some(idx) = existing_idx {
+                self.rules[idx] = rule;
+                by_entity.insert(ent_key, idx);
+                if let Some(k) = uid_key {
+                    by_uid.insert(k, idx);
+                }
+            } else {
+                let idx = self.rules.len();
+                self.rules.push(rule);
+                by_entity.insert(ent_key, idx);
+                if let Some(k) = uid_key {
+                    by_uid.insert(k, idx);
+                }
+            }
+        }
+        processed
+    }
+
+    pub fn clear(&mut self) {
+        self.rules.clear();
+    }
+
     pub fn is_frozen(&self, id: EntityId, field: &FieldPath) -> bool {
         self.rules.iter().any(|r| r.entity_id == id && &r.field == field)
     }
@@ -228,5 +271,50 @@ mod tests {
         assert_eq!(removed, 2);
         assert_eq!(manager.rules.len(), 1);
         assert_eq!(manager.rules[0].uid, Some(12345));
+    }
+
+    #[test]
+    fn upsert_batch_dedups_and_scales_linearly() {
+        let mut manager = FreezeManager::default();
+        let mut initial = Vec::with_capacity(20_000);
+        for i in 0..20_000u32 {
+            initial.push(FreezeRule {
+                entity_id: EntityId(0x1000_0000 + i),
+                uid: Some(i64::from(100_000 + i)),
+                kind: Some(EntityKind::Player),
+                field: FieldPath::from_static("attributes.technical.passing"),
+                value: FieldValue::U8(15),
+            });
+        }
+        let start = std::time::Instant::now();
+        manager.upsert_batch(initial);
+        assert_eq!(manager.rules.len(), 20_000);
+
+        // Re-upsert half with shifted entity_id (same UID) + 100 brand-new rules.
+        let mut updates = Vec::with_capacity(10_100);
+        for i in 0..10_000u32 {
+            updates.push(FreezeRule {
+                entity_id: EntityId(0x1005_0000 + i),
+                uid: Some(i64::from(100_000 + i)),
+                kind: Some(EntityKind::Player),
+                field: FieldPath::from_static("attributes.technical.passing"),
+                value: FieldValue::U8(20),
+            });
+        }
+        for i in 20_000..20_100u32 {
+            updates.push(FreezeRule {
+                entity_id: EntityId(0x1000_0000 + i),
+                uid: Some(i64::from(100_000 + i)),
+                kind: Some(EntityKind::Player),
+                field: FieldPath::from_static("attributes.technical.passing"),
+                value: FieldValue::U8(18),
+            });
+        }
+        manager.upsert_batch(updates);
+        let elapsed = start.elapsed();
+        assert_eq!(manager.rules.len(), 20_100);
+        assert_eq!(manager.rules[0].value, FieldValue::U8(20));
+        assert_eq!(manager.rules[0].entity_id, EntityId(0x1005_0000));
+        assert!(elapsed.as_millis() < 2_000, "upsert_batch took {elapsed:?}");
     }
 }
