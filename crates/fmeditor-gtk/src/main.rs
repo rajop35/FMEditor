@@ -7,6 +7,7 @@ use fmeditor_core::{
     diag_log::DiagLog,
     freeze::{FreezeManager, FreezeRule},
     journal::{default_journal_path, EditJournal, FieldChange, JournalBatch},
+    leagues::{available_leagues, entity_league, has_live_leagues, is_first_division_club, league_first_division_cap},
     mock::MockFm26Backend,
     model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
     search::SearchIndex,
@@ -34,6 +35,17 @@ pub struct SharedEntityPool {
     pub player_map: Arc<HashMap<EntityId, usize>>,
     pub staff_map: Arc<HashMap<EntityId, usize>>,
     pub club_map: Arc<HashMap<EntityId, usize>>,
+    /// Pre-indexed league/club/CA lookups built ONCE per attach so switching leagues takes <1ms.
+    pub players_live_mode: bool,
+    pub leagues: Arc<Vec<String>>,
+    pub draft_leagues: Arc<Vec<String>>,
+    pub players_sorted_idx: Arc<Vec<usize>>,
+    pub players_by_league: Arc<HashMap<String, Vec<usize>>>,
+    pub clubs_by_league_ranked: Arc<HashMap<String, Vec<String>>>,
+    pub all_clubs_ranked: Arc<Vec<String>>,
+    pub club_entities_by_league: Arc<HashMap<String, Vec<usize>>>,
+    pub staff_by_club_ci: Arc<HashMap<String, Vec<usize>>>,
+    pub staff_club_counts: Arc<HashMap<String, usize>>,
     /// Edited/frozen entities stored out-of-band so UI refreshes never clone the 120k+ vector.
     pub entity_overrides: HashMap<EntityId, Entity>,
 }
@@ -46,9 +58,146 @@ impl SharedEntityPool {
         let player_index = Arc::new(SearchIndex::build(&players));
         let staff_index = Arc::new(SearchIndex::build(&staff));
         let club_index = Arc::new(SearchIndex::build(&clubs));
-        let player_map = Arc::new(players.iter().enumerate().map(|(i, e)| (e.id, i)).collect());
-        let staff_map = Arc::new(staff.iter().enumerate().map(|(i, e)| (e.id, i)).collect());
-        let club_map = Arc::new(clubs.iter().enumerate().map(|(i, e)| (e.id, i)).collect());
+        let player_map: HashMap<EntityId, usize> =
+            players.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+        let staff_map: HashMap<EntityId, usize> =
+            staff.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+        let club_map: HashMap<EntityId, usize> =
+            clubs.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+
+        // Pre-sort players by (CA desc, PA desc) ONCE.
+        let mut players_sorted_idx: Vec<usize> = (0..players.len()).collect();
+        players_sorted_idx.sort_by(|&a, &b| {
+            let ca_b = players[b].field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+            let ca_a = players[a].field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+            ca_b.total_cmp(&ca_a).then_with(|| {
+                let pa_b = players[b].field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let pa_a = players[a].field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                pa_b.total_cmp(&pa_a)
+            })
+        });
+
+        let players_live_mode = has_live_leagues(&players);
+        let leagues = available_leagues(&players);
+        let draft_leagues: Vec<String> = if has_live_leagues(&clubs) {
+            available_leagues(&clubs)
+        } else {
+            leagues.clone()
+        }
+        .into_iter()
+        .filter(|l| l != "Other Clubs")
+        .collect();
+
+        // Partition pre-sorted player indices by league + rank clubs per league ONCE.
+        let mut players_by_league: HashMap<String, Vec<usize>> = HashMap::with_capacity(leagues.len().max(16));
+        let mut per_league_club_cas: HashMap<String, HashMap<String, Vec<f64>>> = HashMap::new();
+        let mut all_club_cas: HashMap<String, Vec<f64>> = HashMap::new();
+
+        for &idx in &players_sorted_idx {
+            let p = &players[idx];
+            let lg = entity_league(p);
+            if !lg.is_empty() && lg != "Other Clubs" {
+                players_by_league.entry(lg.to_owned()).or_default().push(idx);
+            }
+            if let Some(FieldValue::String(cname)) = p.field("club_name") {
+                if !cname.is_empty() && (players_live_mode || is_first_division_club(cname)) {
+                    let ca = p.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                    all_club_cas.entry(cname.clone()).or_default().push(ca);
+                    if !lg.is_empty() {
+                        per_league_club_cas
+                            .entry(lg.to_owned())
+                            .or_default()
+                            .entry(cname.clone())
+                            .or_default()
+                            .push(ca);
+                    }
+                }
+            }
+        }
+
+        let rank_clubs = |map: HashMap<String, Vec<f64>>, limit: Option<usize>| -> Vec<String> {
+            let mut ranked: Vec<(String, f64)> = map
+                .into_iter()
+                .map(|(cname, mut cas)| {
+                    cas.sort_by(|a, b| b.total_cmp(a));
+                    (cname, cas.into_iter().take(5).sum())
+                })
+                .collect();
+            ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            if let Some(cap) = limit {
+                ranked.truncate(cap);
+            }
+            ranked.into_iter().map(|(n, _)| n).collect()
+        };
+
+        let all_clubs_ranked = rank_clubs(all_club_cas, Some(120));
+        let mut clubs_by_league_ranked: HashMap<String, Vec<String>> = HashMap::with_capacity(per_league_club_cas.len());
+        for (lg, cmap) in per_league_club_cas {
+            let cap = if players_live_mode {
+                None
+            } else {
+                league_first_division_cap(&lg)
+            };
+            clubs_by_league_ranked.insert(lg, rank_clubs(cmap, cap));
+        }
+
+        // Pre-index club entities by league sorted by reputation/balance descending.
+        let clubs_live_mode = has_live_leagues(&clubs);
+        let mut club_entities_by_league: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, club) in clubs.iter().enumerate() {
+            if club.name.trim().is_empty() {
+                continue;
+            }
+            if !clubs_live_mode && !is_first_division_club(&club.name) {
+                continue;
+            }
+            let lg = entity_league(club);
+            if !lg.is_empty() && lg != "Other Clubs" {
+                club_entities_by_league.entry(lg.to_owned()).or_default().push(idx);
+            }
+        }
+        for (lg, list) in &mut club_entities_by_league {
+            list.sort_by(|&a, &b| {
+                let rep_b = clubs[b].field("reputation").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let rep_a = clubs[a].field("reputation").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let bal_b = clubs[b].field("finances.balance").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let bal_a = clubs[a].field("finances.balance").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                rep_b
+                    .total_cmp(&rep_a)
+                    .then_with(|| bal_b.total_cmp(&bal_a))
+                    .then_with(|| clubs[a].name.cmp(&clubs[b].name))
+            });
+            if !clubs_live_mode {
+                if let Some(cap) = league_first_division_cap(lg) {
+                    list.truncate(cap);
+                }
+            }
+        }
+
+        // Pre-index staff by lowercased club name sorted by CA/PA desc.
+        let mut staff_by_club_ci: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut staff_club_counts: HashMap<String, usize> = HashMap::new();
+        for (idx, s) in staff.iter().enumerate() {
+            if let Some(FieldValue::String(cn)) = s.field("club_name") {
+                let t = cn.trim();
+                if !t.is_empty() {
+                    *staff_club_counts.entry(t.to_owned()).or_insert(0) += 1;
+                    staff_by_club_ci.entry(t.to_ascii_lowercase()).or_default().push(idx);
+                }
+            }
+        }
+        for list in staff_by_club_ci.values_mut() {
+            list.sort_by(|&a, &b| {
+                let ca_b = staff[b].field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let ca_a = staff[a].field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let pa_b = staff[b].field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let pa_a = staff[a].field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                ca_b.total_cmp(&ca_a)
+                    .then_with(|| pa_b.total_cmp(&pa_a))
+                    .then_with(|| staff[a].name.cmp(&staff[b].name))
+            });
+        }
+
         Self {
             players,
             staff,
@@ -56,9 +205,19 @@ impl SharedEntityPool {
             player_index,
             staff_index,
             club_index,
-            player_map,
-            staff_map,
-            club_map,
+            player_map: Arc::new(player_map),
+            staff_map: Arc::new(staff_map),
+            club_map: Arc::new(club_map),
+            players_live_mode,
+            leagues: Arc::new(leagues),
+            draft_leagues: Arc::new(draft_leagues),
+            players_sorted_idx: Arc::new(players_sorted_idx),
+            players_by_league: Arc::new(players_by_league),
+            clubs_by_league_ranked: Arc::new(clubs_by_league_ranked),
+            all_clubs_ranked: Arc::new(all_clubs_ranked),
+            club_entities_by_league: Arc::new(club_entities_by_league),
+            staff_by_club_ci: Arc::new(staff_by_club_ci),
+            staff_club_counts: Arc::new(staff_club_counts),
             entity_overrides: HashMap::new(),
         }
     }
@@ -145,6 +304,46 @@ impl AppState {
             EntityKind::Staff => self.staff(),
             EntityKind::Club => self.clubs(),
         }
+    }
+
+    pub fn leagues(&self) -> Arc<Vec<String>> {
+        Arc::clone(&self.entity_pool.borrow().leagues)
+    }
+
+    pub fn draft_leagues(&self) -> Arc<Vec<String>> {
+        Arc::clone(&self.entity_pool.borrow().draft_leagues)
+    }
+
+    pub fn players_sorted_idx(&self) -> Arc<Vec<usize>> {
+        Arc::clone(&self.entity_pool.borrow().players_sorted_idx)
+    }
+
+    pub fn players_by_league(&self) -> Arc<HashMap<String, Vec<usize>>> {
+        Arc::clone(&self.entity_pool.borrow().players_by_league)
+    }
+
+    pub fn clubs_by_league_ranked(&self) -> Arc<HashMap<String, Vec<String>>> {
+        Arc::clone(&self.entity_pool.borrow().clubs_by_league_ranked)
+    }
+
+    pub fn all_clubs_ranked(&self) -> Arc<Vec<String>> {
+        Arc::clone(&self.entity_pool.borrow().all_clubs_ranked)
+    }
+
+    pub fn club_entities_by_league(&self) -> Arc<HashMap<String, Vec<usize>>> {
+        Arc::clone(&self.entity_pool.borrow().club_entities_by_league)
+    }
+
+    pub fn staff_by_club_ci(&self) -> Arc<HashMap<String, Vec<usize>>> {
+        Arc::clone(&self.entity_pool.borrow().staff_by_club_ci)
+    }
+
+    pub fn staff_club_counts(&self) -> Arc<HashMap<String, usize>> {
+        Arc::clone(&self.entity_pool.borrow().staff_club_counts)
+    }
+
+    pub fn players_live_mode(&self) -> bool {
+        self.entity_pool.borrow().players_live_mode
     }
 
     pub fn entity_cached(&self, id: EntityId) -> Option<Entity> {

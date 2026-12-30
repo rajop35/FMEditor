@@ -60,7 +60,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let pf_init = pfilter_bar.clone();
     let st_lg = state.clone();
     let refresh_pf_leagues = move || {
-        pf_init.set_leagues(&fmeditor_core::leagues::available_leagues(&st_lg.players()));
+        pf_init.set_leagues(&st_lg.leagues());
     };
     refresh_pf_leagues();
     state.on_refresh_kinds(vec![crate::ChangeKind::BackendSwapped], refresh_pf_leagues);
@@ -148,10 +148,11 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
         let all_ref = st.entities_of(kind);
         let backend = st.backend();
+        let pf_snap = pf_apply.snapshot();
         let entities: Vec<_> = all_ref
             .iter()
             .filter(|e| name_q.is_empty() || e.name.to_lowercase().contains(&name_q))
-            .filter(|e| kind != EntityKind::Player || pf_apply.matches(e))
+            .filter(|e| kind != EntityKind::Player || pf_snap.matches(e))
             .filter(|e| match mode.as_str() {
                 "wonderkids" => {
                     e.field("age").and_then(FieldValue::as_f64).unwrap_or(99.0) <= 21.0

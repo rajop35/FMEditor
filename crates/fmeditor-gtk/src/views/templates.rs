@@ -748,7 +748,7 @@ fn show_add_items_picker(
     root.append(&pfilter_bar.widget);
 
     // Reuse the shared read-only EntityPool + SearchIndex (zero 400 MB clone on popup open!)
-    pfilter_bar.set_leagues(&fmeditor_core::leagues::available_leagues(&state.players()));
+    pfilter_bar.set_leagues(&state.leagues());
     let working: Rc<RefCell<BTreeSet<EntityId>>> = Rc::new(RefCell::new(BTreeSet::new()));
     let count_lbl = gtk::Label::new(Some("0 selected to add"));
     count_lbl.add_css_class("retro-mono");
@@ -790,32 +790,41 @@ fn show_add_items_picker(
                 EntityKind::Staff => state.staff_index(),
                 EntityKind::Club => state.club_index(),
             };
+            let pf_snap = pfilter_bar.snapshot();
             let mut order: Vec<EntityId> = working
                 .borrow()
                 .iter()
                 .filter(|id| picker_map.contains_key(id))
                 .copied()
                 .collect();
-            let search_cap = if selected_kind == EntityKind::Player && !pfilter_bar.is_default() {
-                100_000
-            } else {
-                200
-            };
-            let candidates: Vec<EntityId> = if query.is_empty() && selected_kind == EntityKind::Player && !pfilter_bar.is_default() {
-                entities.iter().map(|e| e.id).collect()
-            } else {
-                picker_index.search(&query, search_cap)
-            };
-            for eid in candidates {
-                let Some(&idx) = picker_map.get(&eid) else { continue };
-                let entity = &entities[idx];
-                if selected_kind == EntityKind::Player && !pfilter_bar.matches(entity) {
-                    continue;
+            if query.is_empty() && selected_kind == EntityKind::Player && !pf_snap.is_default {
+                let sorted = state.players_sorted_idx();
+                for &idx in sorted.iter() {
+                    let entity = &entities[idx];
+                    if pf_snap.matches(entity) && !order.contains(&entity.id) {
+                        order.push(entity.id);
+                        if order.len() >= 250 {
+                            break;
+                        }
+                    }
                 }
-                if !order.contains(&eid) {
-                    order.push(eid);
-                    if order.len() >= 250 {
-                        break;
+            } else {
+                let search_cap = if selected_kind == EntityKind::Player && !pf_snap.is_default {
+                    4_000
+                } else {
+                    200
+                };
+                for eid in picker_index.search(&query, search_cap) {
+                    let Some(&idx) = picker_map.get(&eid) else { continue };
+                    let entity = &entities[idx];
+                    if selected_kind == EntityKind::Player && !pf_snap.matches(entity) {
+                        continue;
+                    }
+                    if !order.contains(&eid) {
+                        order.push(eid);
+                        if order.len() >= 250 {
+                            break;
+                        }
                     }
                 }
             }

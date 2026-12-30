@@ -5,8 +5,8 @@ use crate::{
 use adw::prelude::*;
 use fmeditor_core::{
     leagues::{
-        available_leagues, entity_league, pick_balanced_players_for_league, pick_clubs_for_league,
-        pick_staff_for_club, player_best_slot, PositionSlot,
+        entity_league, pick_balanced_from_refs, pick_clubs_for_league, pick_staff_for_club,
+        player_best_slot, PositionSlot,
     },
     model::{Entity, EntityId, EntityKind, FieldValue},
     search::fold_ascii,
@@ -15,7 +15,7 @@ use fmeditor_core::{
 };
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
 
@@ -129,13 +129,9 @@ fn build_players_draft(page: &gtk::Box, state: &AppState) {
         Rc::new(move || {
             syncing.set(true);
             let prev = league_combo.active_id();
-            let players = state.players();
-            let leagues: Vec<String> = available_leagues(&players)
-                .into_iter()
-                .filter(|l| l != "Other Clubs")
-                .collect();
+            let leagues = state.draft_leagues();
             league_combo.remove_all();
-            for l in &leagues {
+            for l in leagues.iter() {
                 league_combo.append(Some(l), l);
             }
             if let Some(prev_id) = prev.filter(|id| leagues.iter().any(|l| l == id.as_str())) {
@@ -273,9 +269,21 @@ fn build_players_draft(page: &gtk::Box, state: &AppState) {
             let per_club = per_club_spin.value().round().max(1.0) as usize;
             let max_ca = max_ca_spin.value().round().clamp(1.0, 200.0) as u8;
             let players = state.players();
+            let player_map = state.player_map();
+            let by_league = state.players_by_league();
+            let league_refs: Vec<&Entity> = by_league
+                .get(&league)
+                .map(|idxs| idxs.iter().map(|&i| &players[i]).collect())
+                .unwrap_or_default();
 
-            let result = pick_balanced_players_for_league(&players, &league, per_club, true, Some(max_ca));
-            let id_map: HashMap<EntityId, &Entity> = players.iter().map(|p| (p.id, p)).collect();
+            let result = pick_balanced_from_refs(
+                &league_refs,
+                &league,
+                per_club,
+                true,
+                Some(max_ca),
+                state.players_live_mode(),
+            );
             let excl_ref = excluded_clubs.borrow().clone();
 
             // Rebuild excluded clubs restore strip
@@ -319,7 +327,8 @@ fn build_players_draft(page: &gtk::Box, state: &AppState) {
             let mut by_club: BTreeMap<String, Vec<&Entity>> = BTreeMap::new();
             let mut active_ids: Vec<EntityId> = Vec::with_capacity(result.selected_ids.len());
             for id in &result.selected_ids {
-                if let Some(&player) = id_map.get(id) {
+                if let Some(&idx) = player_map.get(id) {
+                    let player = &players[idx];
                     let cname = match player.field("club_name") {
                         Some(FieldValue::String(s)) => s.clone(),
                         _ => "Unknown".into(),
@@ -331,9 +340,10 @@ fn build_players_draft(page: &gtk::Box, state: &AppState) {
                     by_club.entry(cname).or_default().push(player);
                 }
             }
+            let clubs_matched_count = by_club.len();
             *last_preview.borrow_mut() = active_ids.clone();
 
-            clubs_stat.set_text(&format!("{} CLUBS", by_club.len()));
+            clubs_stat.set_text(&format!("{} CLUBS", clubs_matched_count));
             players_stat.set_text(&format!("{} PLAYERS", active_ids.len()));
             if result.short_clubs > 0 {
                 short_stat.set_text(&format!("{} SHORT", result.short_clubs));
@@ -356,6 +366,11 @@ fn build_players_draft(page: &gtk::Box, state: &AppState) {
                 results_box.append(&empty);
                 return;
             }
+
+            let picked_refs: Vec<&Entity> = active_ids
+                .iter()
+                .filter_map(|id| player_map.get(id).map(|&i| &players[i]))
+                .collect();
 
             for (club_name, members) in by_club {
                 let gk_count = members
@@ -388,27 +403,43 @@ fn build_players_draft(page: &gtk::Box, state: &AppState) {
                     }
                 });
 
+                // Build only compact player metadata and materialize GTK pills lazily on expand!
+                let member_data: Vec<(&'static str, String, f64, f64)> = members
+                    .into_iter()
+                    .map(|p| {
+                        (
+                            slot_label(player_best_slot(p)),
+                            p.name.clone(),
+                            p.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0),
+                            p.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0),
+                        )
+                    })
+                    .collect();
                 let flow = gtk::FlowBox::new();
                 flow.set_selection_mode(gtk::SelectionMode::None);
                 flow.set_row_spacing(4);
                 flow.set_column_spacing(6);
-                for p in members {
-                    let pill = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                    pill.add_css_class("attr-row");
-                    let pos = slot_label(player_best_slot(p));
-                    let ca = p.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
-                    let pa = p.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
-                    let pos_chip = chip(pos, if pos == "GK" { "chip-gold" } else { "attr-mid" });
-                    let name_lbl = gtk::Label::new(Some(&p.name));
-                    name_lbl.add_css_class("retro-mono");
-                    let rating_lbl = gtk::Label::new(Some(&format!("CA {ca:.0}/{pa:.0}")));
-                    rating_lbl.set_tooltip_text(Some("Current Ability / Potential Ability (out of 200)"));
-                    rating_lbl.add_css_class("retro-dim");
-                    pill.append(&pos_chip);
-                    pill.append(&name_lbl);
-                    pill.append(&rating_lbl);
-                    flow.insert(&pill, -1);
-                }
+                let populated = Rc::new(std::cell::Cell::new(false));
+                let flow_cb = flow.clone();
+                expander.connect_expanded_notify(move |exp| {
+                    if exp.is_expanded() && !populated.get() {
+                        populated.set(true);
+                        for (pos, pname, ca, pa) in &member_data {
+                            let pill = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                            pill.add_css_class("attr-row");
+                            let pos_chip = chip(pos, if *pos == "GK" { "chip-gold" } else { "attr-mid" });
+                            let name_lbl = gtk::Label::new(Some(pname));
+                            name_lbl.add_css_class("retro-mono");
+                            let rating_lbl = gtk::Label::new(Some(&format!("CA {ca:.0}/{pa:.0}")));
+                            rating_lbl.set_tooltip_text(Some("Current Ability / Potential Ability (out of 200)"));
+                            rating_lbl.add_css_class("retro-dim");
+                            pill.append(&pos_chip);
+                            pill.append(&name_lbl);
+                            pill.append(&rating_lbl);
+                            flow_cb.insert(&pill, -1);
+                        }
+                    }
+                });
                 expander.set_child(Some(&flow));
                 head_row.append(&expander);
                 head_row.append(&rm_club_btn);
@@ -423,20 +454,8 @@ fn build_players_draft(page: &gtk::Box, state: &AppState) {
                 } else {
                     custom
                 };
-                let picked_refs: Vec<&Entity> = active_ids
-                    .iter()
-                    .filter_map(|id| id_map.get(id).copied())
-                    .collect();
-                let clubs_saved = picked_refs
-                    .iter()
-                    .filter_map(|p| match p.field("club_name") {
-                        Some(FieldValue::String(s)) => Some(s.as_str()),
-                        _ => None,
-                    })
-                    .collect::<BTreeSet<_>>()
-                    .len();
                 let detail = format!(
-                    "{} player(s) across {clubs_saved} clubs (CA ≤ {max_ca}, max 1 GK/club).",
+                    "{} player(s) across {clubs_matched_count} clubs (CA ≤ {max_ca}, max 1 GK/club).",
                     picked_refs.len()
                 );
                 save_draft_target_list(
@@ -456,17 +475,8 @@ fn build_players_draft(page: &gtk::Box, state: &AppState) {
                     format!(", {} club(s) excluded", excl_ref.len())
                 };
                 status_note.set_text(&format!(
-                    "Preview ready: {} player(s) across {} clubs in {league} (CA ≤ {max_ca}, max 1 GK/club{excl_note}).",
-                    active_ids.len(),
-                    active_ids
-                        .iter()
-                        .filter_map(|id| id_map.get(id))
-                        .filter_map(|p| match p.field("club_name") {
-                            Some(FieldValue::String(s)) => Some(s.as_str()),
-                            _ => None,
-                        })
-                        .collect::<BTreeSet<_>>()
-                        .len()
+                    "Preview ready: {} player(s) across {clubs_matched_count} clubs in {league} (CA ≤ {max_ca}, max 1 GK/club{excl_note}).",
+                    active_ids.len()
                 ));
             }
         })
@@ -624,20 +634,9 @@ fn build_clubs_draft(page: &gtk::Box, state: &AppState) {
         Rc::new(move || {
             syncing.set(true);
             let prev = league_combo.active_id();
-            let clubs = state.clubs();
-            let mut leagues: Vec<String> = available_leagues(&clubs)
-                .into_iter()
-                .filter(|l| l != "Other Clubs")
-                .collect();
-            if leagues.is_empty() {
-                let players = state.players();
-                leagues = available_leagues(&players)
-                    .into_iter()
-                    .filter(|l| l != "Other Clubs")
-                    .collect();
-            }
+            let leagues = state.draft_leagues();
             league_combo.remove_all();
-            for l in &leagues {
+            for l in leagues.iter() {
                 league_combo.append(Some(l), l);
             }
             if let Some(prev_id) = prev.filter(|id| leagues.iter().any(|l| l == id.as_str())) {
@@ -715,8 +714,16 @@ fn build_clubs_draft(page: &gtk::Box, state: &AppState) {
                 return;
             };
             let clubs = state.clubs();
-            let all_ids = pick_clubs_for_league(&clubs, &league, true);
-            let id_map: HashMap<EntityId, &Entity> = clubs.iter().map(|c| (c.id, c)).collect();
+            let club_map = state.club_map();
+            let clubs_by_lg = state.club_entities_by_league();
+            let active_idxs: Vec<usize> = if let Some(idxs) = clubs_by_lg.get(&league) {
+                idxs.clone()
+            } else {
+                pick_clubs_for_league(&clubs, &league, true)
+                    .into_iter()
+                    .filter_map(|id| club_map.get(&id).copied())
+                    .collect()
+            };
             let excl_ref = excluded_ids.borrow().clone();
 
             while let Some(c) = excluded_bar.first_child() {
@@ -730,9 +737,9 @@ fn build_clubs_draft(page: &gtk::Box, state: &AppState) {
                 lbl.add_css_class("retro-section");
                 excluded_bar.insert(&lbl, -1);
                 for eid in &excl_ref {
-                    let cname = id_map
+                    let cname = club_map
                         .get(eid)
-                        .map(|c| c.name.as_str())
+                        .map(|&i| clubs[i].name.as_str())
                         .unwrap_or("Club");
                     let restore_btn = gtk::Button::with_label(&format!("{cname} ×"));
                     let ec = Rc::clone(&excluded_ids);
@@ -759,10 +766,10 @@ fn build_clubs_draft(page: &gtk::Box, state: &AppState) {
                 excluded_bar.insert(&reset_btn, -1);
             }
 
-            let active_clubs: Vec<&Entity> = all_ids
+            let active_clubs: Vec<&Entity> = active_idxs
                 .iter()
-                .filter(|id| !excl_ref.contains(id))
-                .filter_map(|id| id_map.get(id).copied())
+                .map(|&i| &clubs[i])
+                .filter(|c| !excl_ref.contains(&c.id))
                 .collect();
 
             clubs_stat.set_text(&format!("{} CLUBS", active_clubs.len()));
@@ -977,21 +984,10 @@ fn build_staff_draft(page: &gtk::Box, state: &AppState) {
         Rc::new(move || {
             syncing.set(true);
             let prev = league_combo.active_id();
-            let clubs = state.clubs();
-            let mut leagues: Vec<String> = available_leagues(&clubs)
-                .into_iter()
-                .filter(|l| l != "Other Clubs")
-                .collect();
-            if leagues.is_empty() {
-                let players = state.players();
-                leagues = available_leagues(&players)
-                    .into_iter()
-                    .filter(|l| l != "Other Clubs")
-                    .collect();
-            }
+            let leagues = state.draft_leagues();
             league_combo.remove_all();
             league_combo.append(Some("all"), "All Leagues");
-            for l in &leagues {
+            for l in leagues.iter() {
                 league_combo.append(Some(l), l);
             }
             if let Some(prev_id) = prev.filter(|id| id == "all" || leagues.iter().any(|l| l == id.as_str())) {
@@ -1018,70 +1014,54 @@ fn build_staff_draft(page: &gtk::Box, state: &AppState) {
             let query = fold_ascii(club_search.text().trim());
 
             let clubs = state.clubs();
-            let staff = state.staff();
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            for s in staff.iter() {
-                if let Some(FieldValue::String(cn)) = s.field("club_name") {
-                    let t = cn.trim();
-                    if !t.is_empty() {
-                        *counts.entry(t.to_owned()).or_insert(0) += 1;
-                    }
-                }
-            }
+            let counts = state.staff_club_counts();
+            let club_entities_by_lg = state.club_entities_by_league();
 
-            let club_rows: Vec<(String, usize, f64)> = if want_league != "all" {
-                let ids = pick_clubs_for_league(&clubs, &want_league, true);
-                let id_map: HashMap<EntityId, &Entity> = clubs.iter().map(|c| (c.id, c)).collect();
-                let mut rows: Vec<(String, usize, f64)> = ids
-                    .into_iter()
-                    .filter_map(|id| id_map.get(&id).copied())
-                    .filter_map(|c| {
-                        let n = counts.get(&c.name).copied().unwrap_or(0);
-                        if n == 0 {
-                            return None;
-                        }
-                        if !query.is_empty() && !fold_ascii(&c.name).contains(&query) {
-                            return None;
-                        }
-                        let rep = c.field("reputation").and_then(FieldValue::as_f64).unwrap_or(0.0);
-                        Some((c.name.clone(), n, rep))
+            let club_rows: Vec<(String, usize)> = if want_league != "all" {
+                let mut rows: Vec<(String, usize)> = club_entities_by_lg
+                    .get(&want_league)
+                    .map(|idxs| {
+                        idxs.iter()
+                            .filter_map(|&i| {
+                                let c = &clubs[i];
+                                let n = counts.get(&c.name).copied().unwrap_or(0);
+                                if n == 0 || (!query.is_empty() && !fold_ascii(&c.name).contains(&query)) {
+                                    None
+                                } else {
+                                    Some((c.name.clone(), n))
+                                }
+                            })
+                            .collect()
                     })
-                    .collect();
+                    .unwrap_or_default();
                 if rows.is_empty() && !query.is_empty() {
-                    // If search didn't match within the picked league, match across all staff clubs.
                     rows = counts
                         .iter()
                         .filter(|(cname, n)| **n > 0 && fold_ascii(cname).contains(&query))
-                        .map(|(cname, n)| (cname.clone(), *n, 0.0))
+                        .map(|(cname, n)| (cname.clone(), *n))
                         .collect();
                     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    rows.truncate(100);
                 }
                 rows
             } else {
-                let rep_by_name: HashMap<&str, f64> = clubs
+                let mut rows: Vec<(String, usize)> = counts
                     .iter()
-                    .map(|c| (c.name.as_str(), c.field("reputation").and_then(FieldValue::as_f64).unwrap_or(0.0)))
+                    .filter(|(cname, n)| **n > 0 && (query.is_empty() || fold_ascii(cname).contains(&query)))
+                    .map(|(cname, n)| (cname.clone(), *n))
                     .collect();
-                let mut rows: Vec<(String, usize, f64)> = counts
-                    .into_iter()
-                    .filter(|(cname, n)| *n > 0 && (query.is_empty() || fold_ascii(cname).contains(&query)))
-                    .map(|(cname, n)| {
-                        let rep = rep_by_name.get(cname.as_str()).copied().unwrap_or(0.0);
-                        (cname, n, rep)
-                    })
-                    .collect();
-                rows.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| b.1.cmp(&a.1)).then_with(|| a.0.cmp(&b.0)));
-                rows.truncate(120);
+                rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                rows.truncate(100);
                 rows
             };
 
             club_combo.remove_all();
-            for (cname, count, _) in &club_rows {
+            for (cname, count) in &club_rows {
                 club_combo.append(Some(cname), &format!("{cname} ({count} staff)"));
             }
-            if let Some(prev_id) = prev_club.filter(|id| club_rows.iter().any(|(c, _, _)| c == id.as_str())) {
+            if let Some(prev_id) = prev_club.filter(|id| club_rows.iter().any(|(c, _)| c == id.as_str())) {
                 club_combo.set_active_id(Some(&prev_id));
-            } else if let Some((first, _, _)) = club_rows.first() {
+            } else if let Some((first, _)) = club_rows.first() {
                 club_combo.set_active_id(Some(first));
             }
             syncing.set(false);
@@ -1115,8 +1095,25 @@ fn build_staff_draft(page: &gtk::Box, state: &AppState) {
             let role_filter = (role_id != "all").then_some(role_id.as_str());
 
             let staff = state.staff();
-            let all_ids = pick_staff_for_club(&staff, &club_name, role_filter);
-            let id_map: HashMap<EntityId, &Entity> = staff.iter().map(|s| (s.id, s)).collect();
+            let staff_map = state.staff_map();
+            let staff_by_club = state.staff_by_club_ci();
+            let club_idxs: Vec<usize> = if let Some(idxs) = staff_by_club.get(&club_name.trim().to_ascii_lowercase()) {
+                if let Some(want_role) = role_filter {
+                    idxs.iter()
+                        .copied()
+                        .filter(|&i| {
+                            matches!(staff[i].field("role"), Some(FieldValue::String(r)) if r.trim().eq_ignore_ascii_case(want_role))
+                        })
+                        .collect()
+                } else {
+                    idxs.clone()
+                }
+            } else {
+                pick_staff_for_club(&staff, &club_name, role_filter)
+                    .into_iter()
+                    .filter_map(|id| staff_map.get(&id).copied())
+                    .collect()
+            };
             let excl_ref = excluded_ids.borrow().clone();
 
             while let Some(c) = excluded_bar.first_child() {
@@ -1130,7 +1127,7 @@ fn build_staff_draft(page: &gtk::Box, state: &AppState) {
                 lbl.add_css_class("retro-section");
                 excluded_bar.insert(&lbl, -1);
                 for eid in &excl_ref {
-                    let sname = id_map.get(eid).map(|s| s.name.as_str()).unwrap_or("Staff");
+                    let sname = staff_map.get(eid).map(|&i| staff[i].name.as_str()).unwrap_or("Staff");
                     let restore_btn = gtk::Button::with_label(&format!("{sname} ×"));
                     let ec = Rc::clone(&excluded_ids);
                     let rs = Rc::clone(&render_slot);
@@ -1156,10 +1153,10 @@ fn build_staff_draft(page: &gtk::Box, state: &AppState) {
                 excluded_bar.insert(&reset_btn, -1);
             }
 
-            let active_staff: Vec<&Entity> = all_ids
+            let active_staff: Vec<&Entity> = club_idxs
                 .iter()
-                .filter(|id| !excl_ref.contains(id))
-                .filter_map(|id| id_map.get(id).copied())
+                .map(|&i| &staff[i])
+                .filter(|s| !excl_ref.contains(&s.id))
                 .collect();
 
             club_stat.set_text(&club_name.to_uppercase());

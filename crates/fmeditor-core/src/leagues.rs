@@ -439,17 +439,14 @@ pub fn available_leagues(players: &[Entity]) -> Vec<String> {
     out
 }
 
-/// Picks up to `per_club` position-balanced players from every club currently in `league`.
-/// Hard invariant: **at most 1 GK per club**, even when `per_club` exceeds the 8 position slots
-/// or a club lacks outfield players in some slot.
-/// In Live FM26 mode, membership comes **strictly** from the save's live `league` field
-/// (`team+0x50 -> comp+0x40`), so promotions/relegations across seasons are always exact.
-pub fn pick_balanced_players_for_league(
-    players: &[Entity],
+/// Zero-copy fast path of `pick_balanced_players_for_league` operating on an already-filtered slice of player references.
+pub fn pick_balanced_from_refs(
+    players: &[&Entity],
     league: &str,
     per_club: usize,
     cap_top_division: bool,
     max_ca: Option<u8>,
+    live_mode: bool,
 ) -> LeagueAutoPickResult {
     if per_club == 0 {
         return LeagueAutoPickResult {
@@ -460,8 +457,6 @@ pub fn pick_balanced_players_for_league(
             selected_ids: Vec::new(),
         };
     }
-
-    let live_mode = has_live_leagues(players);
 
     // Group player indices by club_name for matching clubs.
     let mut by_club: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -528,7 +523,7 @@ pub fn pick_balanced_players_for_league(
         let mut buckets: HashMap<PositionSlot, Vec<usize>> = HashMap::new();
         let mut slot_by_idx: HashMap<usize, Option<PositionSlot>> = HashMap::with_capacity(eligible.len());
         for &idx in &eligible {
-            let slot = player_best_slot(&players[idx]);
+            let slot = player_best_slot(players[idx]);
             slot_by_idx.insert(idx, slot);
             if let Some(s) = slot {
                 buckets.entry(s).or_default().push(idx);
@@ -613,6 +608,23 @@ pub fn pick_balanced_players_for_league(
         short_clubs,
         selected_ids,
     }
+}
+
+/// Picks up to `per_club` position-balanced players from every club currently in `league`.
+/// Hard invariant: **at most 1 GK per club**, even when `per_club` exceeds the 8 position slots
+/// or a club lacks outfield players in some slot.
+/// In Live FM26 mode, membership comes **strictly** from the save's live `league` field
+/// (`team+0x50 -> comp+0x40`), so promotions/relegations across seasons are always exact.
+pub fn pick_balanced_players_for_league(
+    players: &[Entity],
+    league: &str,
+    per_club: usize,
+    cap_top_division: bool,
+    max_ca: Option<u8>,
+) -> LeagueAutoPickResult {
+    let refs: Vec<&Entity> = players.iter().collect();
+    let live_mode = has_live_leagues(players);
+    pick_balanced_from_refs(&refs, league, per_club, cap_top_division, max_ca, live_mode)
 }
 
 /// Picks all clubs belonging to `league` in the active season.

@@ -7,10 +7,10 @@ use adw::prelude::*;
 use fmeditor_core::{
     backend::BackendMode,
     freeze::FreezeRule,
-    leagues::{available_leagues, entity_league, has_live_leagues, is_first_division_club, league_first_division_cap},
+    leagues::entity_league,
     model::{numeric_bounds, Entity, EntityId, FieldPath, FieldValue},
 };
-use std::{cell::RefCell, collections::{BTreeMap, BTreeSet, HashMap}, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 const TECHNICAL_FIELDS: &[&str] = &[
     "attributes.technical.corners", "attributes.technical.crossing",
@@ -195,9 +195,11 @@ pub fn build(page: &gtk::Box, state: &AppState) {
 
     let filtered_ids = Rc::new(RefCell::new(Vec::<EntityId>::new()));
     let selected_id = Rc::new(RefCell::new(None::<EntityId>));
+    let render_gen = Rc::new(std::cell::Cell::new(0u64));
 
     let render_list: Rc<dyn Fn()> = {
         let filtered_ids = Rc::clone(&filtered_ids);
+        let render_gen = Rc::clone(&render_gen);
         let list = list.clone();
         let list_scroll = list_scroll.clone();
         let search = search.clone();
@@ -209,60 +211,92 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let count_lbl = count_lbl.clone();
         let state = state.clone();
         Rc::new(move || {
+            let gen = render_gen.get().wrapping_add(1);
+            render_gen.set(gen);
+
             let saved_vscroll = list_scroll.vadjustment().value();
             let query = search.text().trim().to_owned();
             let club_query = fmeditor_core::search::fold_ascii(club_search.text().trim());
             let mode = quick_filter.active_id().unwrap_or_else(|| "all".into());
             let sel_league = league_combo.active_id().unwrap_or_else(|| "__all__".into());
             let sel_club = club_combo.active_id().unwrap_or_else(|| "__all__".into());
+            let pf_snap = pfilter_bar.snapshot();
+
             while let Some(child) = list.first_child() {
                 list.remove(&child);
             }
+
             let players_ref = state.players();
             let map_ref = state.player_map();
-            let mut ordered_ids: Vec<EntityId> = if query.is_empty() {
-                players_ref.iter().map(|p| p.id).collect()
+            let by_league_ref = state.players_by_league();
+            let sorted_all_ref = state.players_sorted_idx();
+
+            // Zero-sort, zero-120k-scan index lookup:
+            // When query is empty and a league is selected, walk ONLY that league's pre-sorted slice (~500–2k items).
+            let searched_indices: Option<Vec<usize>> = if !query.is_empty() {
+                Some(
+                    state
+                        .player_index()
+                        .search(&query, 4_000)
+                        .into_iter()
+                        .filter_map(|pid| map_ref.get(&pid).copied())
+                        .collect(),
+                )
             } else {
-                state.player_index().search(&query, 4_000)
+                None
             };
-            // Always sort displayed players by CA descending (tie-break PA descending) so top players stay on top.
-            if query.is_empty() {
-                ordered_ids.sort_by(|a, b| {
-                    let pa = map_ref.get(a).map(|&i| &players_ref[i]);
-                    let pb = map_ref.get(b).map(|&i| &players_ref[i]);
-                    let ca_a = pa.and_then(|p| p.field("attributes.ca")).and_then(FieldValue::as_f64).unwrap_or(0.0);
-                    let ca_b = pb.and_then(|p| p.field("attributes.ca")).and_then(FieldValue::as_f64).unwrap_or(0.0);
-                    ca_b.total_cmp(&ca_a).then_with(|| {
-                        let pot_a = pa.and_then(|p| p.field("attributes.pa")).and_then(FieldValue::as_f64).unwrap_or(0.0);
-                        let pot_b = pb.and_then(|p| p.field("attributes.pa")).and_then(FieldValue::as_f64).unwrap_or(0.0);
-                        pot_b.total_cmp(&pot_a)
-                    })
-                });
-            }
-            let mut ids = Vec::new();
+
+            let empty_slice: &[usize] = &[];
+            let source_indices: &[usize] = match searched_indices.as_deref() {
+                Some(v) => v,
+                None => {
+                    if sel_league != "__all__" && club_query.is_empty() {
+                        by_league_ref
+                            .get(sel_league.as_str())
+                            .map(Vec::as_slice)
+                            .unwrap_or(empty_slice)
+                    } else {
+                        sorted_all_ref.as_slice()
+                    }
+                }
+            };
+
+            let fast_unfiltered = searched_indices.is_none()
+                && sel_league == "__all__"
+                && sel_club == "__all__"
+                && club_query.is_empty()
+                && pf_snap.is_default
+                && mode == "all";
+
+            let mut matched_indices: Vec<usize> = Vec::with_capacity(250);
+            let mut ids: Vec<EntityId> = Vec::with_capacity(250);
             let mut total_matched = 0usize;
-            for pid in ordered_ids {
-                let Some(&idx) = map_ref.get(&pid) else { continue };
+
+            for &idx in source_indices {
                 let player = &players_ref[idx];
-                if sel_league != "__all__" || sel_club != "__all__" || !club_query.is_empty() {
+                if !club_query.is_empty() {
                     let cname = match player.field("club_name") {
                         Some(FieldValue::String(s)) => s.as_str(),
                         _ => "",
                     };
-                    if !club_query.is_empty() {
-                        if !fmeditor_core::search::fold_ascii(cname).contains(&club_query) {
-                            continue;
-                        }
-                    } else {
-                        if sel_club != "__all__" && cname != sel_club.as_str() {
-                            continue;
-                        }
-                        if sel_league != "__all__" && entity_league(player) != sel_league.as_str() {
+                    if !fmeditor_core::search::fold_ascii(cname).contains(&club_query) {
+                        continue;
+                    }
+                } else {
+                    if sel_club != "__all__" {
+                        let cname = match player.field("club_name") {
+                            Some(FieldValue::String(s)) => s.as_str(),
+                            _ => "",
+                        };
+                        if cname != sel_club.as_str() {
                             continue;
                         }
                     }
+                    if sel_league != "__all__" && searched_indices.is_some() && entity_league(player) != sel_league.as_str() {
+                        continue;
+                    }
                 }
-                if !pfilter_bar.matches(player) {
+                if !pf_snap.matches(player) {
                     continue;
                 }
                 let ok = match mode.as_str() {
@@ -282,68 +316,71 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     continue;
                 }
                 total_matched += 1;
-                if ids.len() >= 250 {
-                    continue;
+                if ids.len() < 250 {
+                    matched_indices.push(idx);
+                    ids.push(player.id);
+                    if fast_unfiltered && ids.len() == 250 {
+                        total_matched = players_ref.len();
+                        break;
+                    }
                 }
-                ids.push(player.id);
-                let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                let left = gtk::Box::new(gtk::Orientation::Vertical, 1);
-                left.set_hexpand(true);
-                let name = gtk::Label::new(Some(&player.name));
-                name.set_xalign(0.0);
-                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                let age = player.field("age").and_then(FieldValue::as_f64).unwrap_or(0.0);
-                let nat_disp = match player.field("nationality") {
-                    Some(FieldValue::String(s)) => s.as_str(),
-                    _ => "—",
-                };
-                let meta_text = if let Some(pos) = best_position_code(player) {
-                    format!("AGE {age:.0}  •  {pos}  •  {nat_disp}")
-                } else {
-                    format!("AGE {age:.0}  •  {nat_disp}")
-                };
-                let meta = gtk::Label::new(Some(&meta_text));
-                meta.add_css_class("retro-subtitle");
-                meta.set_xalign(0.0);
-                left.append(&name);
-                left.append(&meta);
-                row_box.append(&left);
-
-                if player.field("status.injured") == Some(&FieldValue::Bool(true)) {
-                    row_box.append(&chip("INJ", "chip-inj"));
-                }
-                if player.field("status.banned") == Some(&FieldValue::Bool(true)) {
-                    row_box.append(&chip("BAN", "chip-ban"));
-                }
-                if player.field("status.unhappy") == Some(&FieldValue::Bool(true)) {
-                    row_box.append(&chip("UNH", "chip-unh"));
-                }
-                let ca = player.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
-                let pa = player.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
-                row_box.append(&ca_pa_badge(ca, pa));
-                let add_btn = saved_lists::add_to_list_button(player.id, &state);
-                add_btn.set_label("+");
-                row_box.append(&add_btn);
-                row_box.append(&saved_lists::quick_add_button(player.id, &state, true));
-
-                let list_row = gtk::ListBoxRow::new();
-                list_row.set_child(Some(&row_box));
-                list.append(&list_row);
             }
+
             if total_matched > ids.len() {
                 count_lbl.set_text(&format!("{} / {} SHOWN", ids.len(), total_matched));
             } else {
                 count_lbl.set_text(&format!("{} SHOWN", ids.len()));
             }
             *filtered_ids.borrow_mut() = ids;
-            // Restore scroll position on next GTK layout idle tick so list never jumps to the top.
-            if saved_vscroll > 0.0 {
-                let adj = list_scroll.vadjustment();
-                gtk::glib::idle_add_local_once(move || {
-                    let max_val = (adj.upper() - adj.page_size()).max(0.0);
-                    adj.set_value(saved_vscroll.min(max_val));
-                });
+
+            // Render first 30 rows synchronously (<3ms) so viewport fills instantaneously;
+            // stream the remainder progressively across idle ticks so league switching never stutters.
+            const INITIAL_BATCH: usize = 30;
+            const IDLE_CHUNK: usize = 30;
+            let first_end = matched_indices.len().min(INITIAL_BATCH);
+            for &idx in &matched_indices[..first_end] {
+                list.append(&build_player_list_row(&players_ref[idx], &state));
             }
+
+            if first_end >= matched_indices.len() {
+                if saved_vscroll > 0.0 {
+                    let adj = list_scroll.vadjustment();
+                    gtk::glib::idle_add_local_once(move || {
+                        let max_val = (adj.upper() - adj.page_size()).max(0.0);
+                        adj.set_value(saved_vscroll.min(max_val));
+                    });
+                }
+                return;
+            }
+
+            let cursor = Rc::new(std::cell::Cell::new(first_end));
+            let remaining = Rc::new(matched_indices);
+            let list_idle = list.clone();
+            let list_scroll_idle = list_scroll.clone();
+            let state_idle = state.clone();
+            let players_idle = players_ref;
+            let gen_idle = Rc::clone(&render_gen);
+            gtk::glib::idle_add_local(move || {
+                if gen_idle.get() != gen {
+                    return gtk::glib::ControlFlow::Break;
+                }
+                let start = cursor.get();
+                let end = (start + IDLE_CHUNK).min(remaining.len());
+                for &idx in &remaining[start..end] {
+                    list_idle.append(&build_player_list_row(&players_idle[idx], &state_idle));
+                }
+                cursor.set(end);
+                if end >= remaining.len() {
+                    if saved_vscroll > 0.0 {
+                        let adj = list_scroll_idle.vadjustment();
+                        let max_val = (adj.upper() - adj.page_size()).max(0.0);
+                        adj.set_value(saved_vscroll.min(max_val));
+                    }
+                    gtk::glib::ControlFlow::Break
+                } else {
+                    gtk::glib::ControlFlow::Continue
+                }
+            });
         })
     };
 
@@ -369,10 +406,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         Rc::new(move || {
             syncing.set(true);
             let prev = league_combo.active_id();
-            let leagues = available_leagues(&state.players());
+            let leagues = state.leagues();
             league_combo.remove_all();
             league_combo.append(Some("__all__"), "ALL LEAGUES");
-            for l in &leagues {
+            for l in leagues.iter() {
                 league_combo.append(Some(l), l);
             }
             if let Some(prev_id) = prev {
@@ -388,7 +425,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         })
     };
 
-    // Populate Club dropdown from loaded players for the selected League, sorted by popularity (top-5 squad CA sum).
+    // Populate Club dropdown from pre-ranked pool maps in <0.2ms (zero 120k player scans!).
     let rebuild_club_combo: Rc<dyn Fn()> = {
         let state = state.clone();
         let league_combo = league_combo.clone();
@@ -398,50 +435,30 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             syncing.set(true);
             let prev = club_combo.active_id();
             let sel_league = league_combo.active_id().unwrap_or_else(|| "__all__".into());
-            let players_ref = state.players();
-            let live_mode = has_live_leagues(&players_ref);
-            let mut club_cas: HashMap<String, Vec<f64>> = HashMap::new();
-            for p in players_ref.iter() {
-                if let Some(FieldValue::String(cname)) = p.field("club_name") {
-                    if !cname.is_empty()
-                        && (live_mode || is_first_division_club(cname))
-                        && (sel_league == "__all__" || entity_league(p) == sel_league.as_str())
-                    {
-                        let ca = p.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
-                        club_cas.entry(cname.clone()).or_default().push(ca);
-                    }
-                }
-            }
-            let mut ranked_clubs: Vec<(String, f64)> = club_cas
-                .into_iter()
-                .map(|(cname, mut cas)| {
-                    cas.sort_by(|a, b| b.total_cmp(a));
-                    let score: f64 = cas.into_iter().take(5).sum();
-                    (cname, score)
-                })
-                .collect();
-            ranked_clubs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-
-            let max_clubs = if sel_league == "__all__" {
-                300
-            } else if live_mode {
-                ranked_clubs.len()
+            let ranked_all = state.all_clubs_ranked();
+            let ranked_map = state.clubs_by_league_ranked();
+            let empty_clubs: Vec<String> = Vec::new();
+            let ranked_clubs: &[String] = if sel_league == "__all__" {
+                ranked_all.as_slice()
             } else {
-                league_first_division_cap(sel_league.as_str()).unwrap_or(300)
+                ranked_map
+                    .get(sel_league.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(empty_clubs.as_slice())
             };
-            ranked_clubs.truncate(max_clubs);
 
-            let present: BTreeSet<&str> = ranked_clubs.iter().map(|(n, _)| n.as_str()).collect();
             club_combo.remove_all();
             club_combo.append(Some("__all__"), "ALL CLUBS");
-            for (cname, _score) in &ranked_clubs {
+            let mut found_prev = false;
+            for cname in ranked_clubs {
                 club_combo.append(Some(cname), cname);
+                if prev.as_deref() == Some(cname.as_str()) {
+                    found_prev = true;
+                }
             }
-            if let Some(prev_id) = prev {
-                if prev_id == "__all__" || present.contains(prev_id.as_str()) {
+            if found_prev {
+                if let Some(prev_id) = prev {
                     club_combo.set_active_id(Some(&prev_id));
-                } else {
-                    club_combo.set_active_id(Some("__all__"));
                 }
             } else {
                 club_combo.set_active_id(Some("__all__"));
@@ -526,6 +543,52 @@ pub fn build(page: &gtk::Box, state: &AppState) {
             rd_entity(id);
         }
     });
+}
+
+fn build_player_list_row(player: &Entity, state: &AppState) -> gtk::ListBoxRow {
+    let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let left = gtk::Box::new(gtk::Orientation::Vertical, 1);
+    left.set_hexpand(true);
+    let name = gtk::Label::new(Some(&player.name));
+    name.set_xalign(0.0);
+    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    let age = player.field("age").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let nat_disp = match player.field("nationality") {
+        Some(FieldValue::String(s)) => s.as_str(),
+        _ => "—",
+    };
+    let meta_text = if let Some(pos) = best_position_code(player) {
+        format!("AGE {age:.0}  •  {pos}  •  {nat_disp}")
+    } else {
+        format!("AGE {age:.0}  •  {nat_disp}")
+    };
+    let meta = gtk::Label::new(Some(&meta_text));
+    meta.add_css_class("retro-subtitle");
+    meta.set_xalign(0.0);
+    left.append(&name);
+    left.append(&meta);
+    row_box.append(&left);
+
+    if player.field("status.injured") == Some(&FieldValue::Bool(true)) {
+        row_box.append(&chip("INJ", "chip-inj"));
+    }
+    if player.field("status.banned") == Some(&FieldValue::Bool(true)) {
+        row_box.append(&chip("BAN", "chip-ban"));
+    }
+    if player.field("status.unhappy") == Some(&FieldValue::Bool(true)) {
+        row_box.append(&chip("UNH", "chip-unh"));
+    }
+    let ca = player.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let pa = player.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    row_box.append(&ca_pa_badge(ca, pa));
+    let add_btn = saved_lists::add_to_list_button(player.id, state);
+    add_btn.set_label("+");
+    row_box.append(&add_btn);
+    row_box.append(&saved_lists::quick_add_button(player.id, state, true));
+
+    let list_row = gtk::ListBoxRow::new();
+    list_row.set_child(Some(&row_box));
+    list_row
 }
 
 fn populate_player_detail(container: &gtk::Box, player: &Entity, state: &AppState) {
