@@ -447,13 +447,23 @@ impl AppState {
         self.notify_kind(ChangeKind::BackendSwapped, message);
         self.diag_log.ok("Game Link", message);
 
-        // Save Guard: On Live R/W attach, quietly snapshot the newest .fm save in a rolling 3-copy folder.
+        // Save Guard: On Live R/W attach, snapshot the newest header-verified .fm save in a rolling 5-copy folder.
         if is_rw {
             let log_sg = self.diag_log.clone();
             let status_sg = self.status_label.clone();
             let (tx, rx) = async_channel::bounded::<Option<String>>(1);
             std::thread::spawn(move || {
-                let outcome = match fmeditor_linux::saves::discover_fm26_saves(&[]).into_iter().next() {
+                let saves = fmeditor_linux::saves::discover_fm26_saves(&[]);
+                if let Some(newest) = saves.first() {
+                    if !newest.is_valid {
+                        log_sg.warn(
+                            "Save Guard",
+                            format!("Skipped corrupt/truncated newest save '{}' (missing FMF tail index)", newest.name),
+                            "Do not overwrite your healthy backup with this file; load an older verified save on the Dashboard.",
+                        );
+                    }
+                }
+                let outcome = match saves.into_iter().find(|s| s.is_valid) {
                     Some(save) => match fmeditor_linux::saves::auto_guard_backup(&save) {
                         Ok(Some(dest)) => Some(format!(
                             "Save Guard: Backed up '{}' to {}",
@@ -473,7 +483,7 @@ impl AppState {
                     None => {
                         log_sg.info(
                             "Save Guard",
-                            "No local .fm save found yet in standard Proton/Wine paths; automatic save backup skipped",
+                            "No valid local .fm save found yet in standard Proton/Wine paths; automatic save backup skipped",
                         );
                         None
                     }

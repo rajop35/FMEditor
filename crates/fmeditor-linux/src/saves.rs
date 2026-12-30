@@ -13,6 +13,7 @@ pub struct SaveFileInfo {
     pub modified: Option<DateTime<Utc>>,
     pub fingerprint: String,
     pub source_hint: String,
+    pub is_valid: bool,
 }
 
 impl SaveFileInfo {
@@ -57,6 +58,44 @@ pub fn fingerprint_save(path: &Path) -> std::io::Result<(u64, String)> {
     Ok((size, format!("fm26-{hash:016x}")))
 }
 
+const FMF_MAGIC: &[u8; 9] = b"\x02\x01fmf.\x08\x00\x00";
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+const AUTO_GUARD_KEEP: usize = 5;
+
+/// Verifies that an FM26 `.fm` file is a complete FMF container rather than a truncated crash write:
+/// checks magic bytes, nonzero trailing index offset inside the file, and a zstd frame header at that offset.
+pub fn is_valid_fmf_save(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let Ok(size) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if size < 32 {
+        return false;
+    }
+    let mut hdr = [0u8; 17];
+    if file.read_exact(&mut hdr).is_err() {
+        return false;
+    }
+    if &hdr[..9] != FMF_MAGIC {
+        return false;
+    }
+    let idx_off = u64::from_le_bytes(hdr[9..17].try_into().expect("fixed 8-byte slice"));
+    if idx_off == 0 || idx_off >= size {
+        return false;
+    }
+    if file.seek(SeekFrom::Start(idx_off)).is_err() {
+        return false;
+    }
+    let tail_probe_len = (size - idx_off).min(64) as usize;
+    let mut tail = vec![0u8; tail_probe_len];
+    if file.read_exact(&mut tail).is_err() {
+        return false;
+    }
+    tail.windows(4).any(|w| w == ZSTD_MAGIC)
+}
+
 pub fn inspect_save(path: &Path, source_hint: impl Into<String>) -> Option<SaveFileInfo> {
     if !path.is_file() {
         return None;
@@ -65,6 +104,7 @@ pub fn inspect_save(path: &Path, source_hint: impl Into<String>) -> Option<SaveF
     let meta = fs::metadata(path).ok()?;
     let modified = meta.modified().ok().map(DateTime::<Utc>::from);
     let (size_bytes, fingerprint) = fingerprint_save(path).ok()?;
+    let is_valid = is_valid_fmf_save(path);
     Some(SaveFileInfo {
         path: path.to_path_buf(),
         name,
@@ -72,6 +112,7 @@ pub fn inspect_save(path: &Path, source_hint: impl Into<String>) -> Option<SaveF
         modified,
         fingerprint,
         source_hint: source_hint.into(),
+        is_valid,
     })
 }
 
@@ -117,7 +158,7 @@ fn collect_fm_files(
         if matches!(
             name.to_ascii_lowercase().as_str(),
             "dosdevices" | "windows" | "program files" | "program files (x86)" | "programdata"
-        ) {
+        ) || name.to_ascii_lowercase().starts_with("corrupted-") {
             return;
         }
     }
@@ -169,13 +210,17 @@ pub fn backup_save(save: &SaveFileInfo) -> anyhow::Result<PathBuf> {
 }
 
 /// Creates a rolling crash-protection snapshot before enabling Live R/W writes on a save.
-/// Skips copying when an identical fingerprint+size snapshot already exists, and retains at most 3 files.
+/// Refuses truncated/corrupt FMF files (`idx_off == 0` or missing zstd tail index), skips copying
+/// when an identical fingerprint+size snapshot already exists, and retains at most 5 verified files.
 pub fn auto_guard_backup(save: &SaveFileInfo) -> anyhow::Result<Option<PathBuf>> {
     auto_guard_backup_in(save, &auto_guard_dir().ok_or_else(|| anyhow::anyhow!("no user data directory available"))?)
 }
 
 fn auto_guard_backup_in(save: &SaveFileInfo, dir: &Path) -> anyhow::Result<Option<PathBuf>> {
     if !save.path.is_file() {
+        return Ok(None);
+    }
+    if !save.is_valid || !is_valid_fmf_save(&save.path) {
         return Ok(None);
     }
     fs::create_dir_all(dir)?;
@@ -206,15 +251,24 @@ fn auto_guard_backup_in(save: &SaveFileInfo, dir: &Path) -> anyhow::Result<Optio
     fs::copy(&save.path, &tmp)?;
     fs::rename(&tmp, &dest)?;
 
-    // Keep at most the newest 3 auto-guard backups so disk usage stays bounded.
-    let mut existing: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(dir)?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("fm")))
-        .filter_map(|p| fs::metadata(&p).ok()?.modified().ok().map(|m| (m, p)))
-        .collect();
-    existing.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, old_path) in existing.into_iter().skip(3) {
+    // Keep at most the newest 5 verified auto-guard backups so disk usage stays bounded.
+    // Remove any legacy/corrupt files in `auto-guard/` first so valid backups are never evicted for them.
+    let mut existing_valid: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(dir)?.flatten() {
+        let p = entry.path();
+        if !p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("fm")) {
+            continue;
+        }
+        if !is_valid_fmf_save(&p) {
+            let _ = fs::remove_file(&p);
+            continue;
+        }
+        if let Ok(m) = fs::metadata(&p).and_then(|meta| meta.modified()) {
+            existing_valid.push((m, p));
+        }
+    }
+    existing_valid.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old_path) in existing_valid.into_iter().skip(AUTO_GUARD_KEEP) {
         let _ = fs::remove_file(old_path);
     }
 
@@ -273,17 +327,34 @@ pub fn is_fm_saving_now(pid: u32) -> bool {
 mod tests {
     use super::*;
 
+    fn synthetic_fmf(idx_off: u64) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(64);
+        bytes.extend_from_slice(FMF_MAGIC);
+        bytes.extend_from_slice(&idx_off.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        if idx_off > 0 {
+            let pad = (idx_off as usize).saturating_sub(bytes.len());
+            bytes.resize(bytes.len() + pad, 0xAA);
+            bytes.extend_from_slice(&[0u8; 8]);
+            bytes.extend_from_slice(&ZSTD_MAGIC);
+            bytes.extend_from_slice(&[0x04, 0x50, 0x00, 0x00]);
+        }
+        bytes
+    }
+
     #[test]
     fn fingerprints_and_backs_up_synthetic_save() {
         let dir = std::env::temp_dir().join(format!("fmeditor-save-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let save_path = dir.join("career.fm");
-        fs::write(&save_path, b"FM26-SYNTHETIC-SAVE-HEADER").unwrap();
+        let valid_bytes = synthetic_fmf(40);
+        fs::write(&save_path, &valid_bytes).unwrap();
         let saves = discover_fm26_saves(&[dir.clone()]);
         let synthetic = saves.iter().find(|s| s.path == save_path).expect("synthetic save should be discovered");
         assert!(synthetic.fingerprint.starts_with("fm26-"));
-        assert_eq!(synthetic.size_bytes, 26);
+        assert!(synthetic.is_valid);
+        assert_eq!(synthetic.size_bytes, valid_bytes.len() as u64);
 
         let guard_dir = dir.join("guard");
         let first = auto_guard_backup_in(synthetic, &guard_dir).unwrap();
@@ -291,6 +362,15 @@ mod tests {
         // Identical fingerprint + size should skip duplicate copy
         let second = auto_guard_backup_in(synthetic, &guard_dir).unwrap();
         assert!(second.is_none());
+
+        // Truncated FMF save (`idx_off == 0`) must be rejected and never evict valid backups.
+        let corrupt_path = dir.join("corrupt.fm");
+        fs::write(&corrupt_path, synthetic_fmf(0)).unwrap();
+        assert!(!is_valid_fmf_save(&corrupt_path));
+        let corrupt_info = inspect_save(&corrupt_path, "test").expect("corrupt save metadata");
+        assert!(!corrupt_info.is_valid);
+        assert!(auto_guard_backup_in(&corrupt_info, &guard_dir).unwrap().is_none());
+        assert!(first.as_ref().unwrap().is_file());
 
         assert!(is_fm_write_descriptor("/home/u/games/barca.fm", Some(0o100001)));
         assert!(!is_fm_write_descriptor("/home/u/games/barca.fm", Some(0o100000)));

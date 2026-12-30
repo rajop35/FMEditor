@@ -397,9 +397,21 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
     row.append(&info_box);
 
     let save_for_link = Rc::new(save.clone());
-    let is_linked = *state.active_save_fingerprint.borrow() == save.fingerprint;
-    let link_btn = gtk::Button::with_label(if is_linked { "Linked" } else { "Link" });
-    if is_linked {
+    let is_linked = save.is_valid && *state.active_save_fingerprint.borrow() == save.fingerprint;
+    let link_btn = gtk::Button::with_label(if !save.is_valid {
+        "Unusable"
+    } else if is_linked {
+        "Linked"
+    } else {
+        "Link"
+    });
+    if !save.is_valid {
+        row.append(&chip("CORRUPT / TRUNCATED", "chip-inj"));
+        link_btn.set_sensitive(false);
+        link_btn.set_tooltip_text(Some(
+            "This .fm file has a missing/truncated FMF tail index (shows 0.0 MB / 1900 in FM26) and cannot be linked.",
+        ));
+    } else if is_linked {
         link_btn.add_css_class("retro-accent");
         row.append(&chip("ACTIVE SAVE", "chip-ok"));
     }
@@ -450,6 +462,12 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
 
     let backup_btn = gtk::Button::with_label("Backup");
     backup_btn.add_css_class("retro-accent");
+    if !save.is_valid {
+        backup_btn.set_sensitive(false);
+        backup_btn.set_tooltip_text(Some(
+            "Refusing to back up a truncated/corrupt .fm file so valid backups stay safe.",
+        ));
+    }
     let save_for_bak = save;
     let status_bak = status_ui;
     let st_bak = state;
