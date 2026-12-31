@@ -872,7 +872,7 @@ impl AppState {
         Ok(count)
     }
 
-    fn sync_freezes(
+    pub fn sync_freezes(
         &self,
         transaction: &BTreeMap<EntityId, (BTreeMap<FieldPath, FieldValue>, BTreeMap<FieldPath, FieldValue>)>,
     ) -> bool {

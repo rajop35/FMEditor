@@ -1399,10 +1399,50 @@ impl GameBackend for Fm26LiveBackend {
                     return Err(BackendError::Other(format!("pointer verification failed: {reason}")));
                 }
             };
+            // Single-struct snapshot read: cuts ~60 separate `process_vm_readv` syscalls per player/staff
+            // down to 1 stack read for every field inside the entity's main struct.
+            let mut player_buf = [0u8; PLAYER_STRUCT_SIZE];
+            let mut staff_buf = [0u8; STAFF_STRUCT_SIZE];
+            let (main_base, main_slice): (u64, Option<&[u8]>) = match eptrs {
+                LiveEntityPtrs::Player { ptr, .. } => {
+                    if read_memory_into(self.candidate.pid, ptr, &mut player_buf).is_ok() {
+                        (ptr, Some(&player_buf[..]))
+                    } else {
+                        (0, None)
+                    }
+                }
+                LiveEntityPtrs::Staff { ptr, .. } => {
+                    if read_memory_into(self.candidate.pid, ptr, &mut staff_buf).is_ok() {
+                        (ptr, Some(&staff_buf[..]))
+                    } else {
+                        (0, None)
+                    }
+                }
+                LiveEntityPtrs::Club { .. } => (0, None),
+            };
+            let mut field_buf = [0u8; 8];
             for (fp, new_val) in updated {
                 let la = eptrs.resolve(fp.as_str()).ok_or_else(|| BackendError::FieldNotFound(fp.clone()))?;
-                let live_bytes = read_memory(self.candidate.pid, la.address, la.byte_len())
-                    .map_err(|e| BackendError::Other(e.to_string()))?;
+                let len = la.byte_len();
+                let live_bytes: Vec<u8> = if let (Some(buf), Some(off)) = (
+                    main_slice,
+                    la.address.checked_sub(main_base).map(|d| d as usize),
+                ) {
+                    if off + len <= buf.len() {
+                        buf[off..off + len].to_vec()
+                    } else {
+                        read_memory_into(self.candidate.pid, la.address, &mut field_buf[..len])
+                            .map_err(|e| BackendError::Other(e.to_string()))?;
+                        field_buf[..len].to_vec()
+                    }
+                } else if len <= field_buf.len() {
+                    read_memory_into(self.candidate.pid, la.address, &mut field_buf[..len])
+                        .map_err(|e| BackendError::Other(e.to_string()))?;
+                    field_buf[..len].to_vec()
+                } else {
+                    read_memory(self.candidate.pid, la.address, len)
+                        .map_err(|e| BackendError::Other(e.to_string()))?
+                };
                 let live_val = la
                     .decode(&live_bytes)
                     .ok_or_else(|| BackendError::InvalidValue(fp.clone()))?;

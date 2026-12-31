@@ -1128,46 +1128,186 @@ fn template_card(
         let auto_freeze = matches!(tpl.kind, EntityKind::Player | EntityKind::Staff);
         let freeze_ids: Vec<EntityId> = entities.iter().map(|e| e.id).collect();
         let parent = state.window.borrow().clone();
+        let apply_in_flight = Rc::new(std::cell::Cell::new(false));
         show_diff_dialog(
             parent.as_ref(),
             &format!("Template: {} ({target_count} target(s) from {source_desc})", tpl.name),
             &preview,
-            Rc::new(move || match st_ok.commit_batch(format!("Template: {tpl_name}"), &tx) {
-                Ok(n) => {
-                    if auto_freeze {
-                        let backend = st_ok.backend();
-                        let mut incoming = Vec::new();
-                        for eid in &freeze_ids {
-                            if let Ok(fresh) = backend.get_entity(*eid) {
-                                for (path, val) in &fresh.fields {
-                                    if path.0.starts_with("attributes.") || path.0.starts_with("footedness.") {
-                                        incoming.push(fmeditor_core::freeze::FreezeRule::for_entity(
-                                            &fresh,
-                                            path.clone(),
-                                            val.clone(),
-                                        ));
+            Rc::new(move || {
+                if apply_in_flight.replace(true) {
+                    return;
+                }
+                if tx.is_empty() {
+                    status_ok.set_text(&format!("No changes needed for template '{tpl_name}'."));
+                    apply_in_flight.set(false);
+                    return;
+                }
+                let backend = st_ok.backend();
+                let mut enriched = tx.clone();
+                let mut changes = Vec::new();
+                for (entity_id, (before, after)) in &mut enriched {
+                    if let Ok(entity) = backend.get_entity(*entity_id) {
+                        for (path, new_val) in fmeditor_core::model::recompute_ca_pa(&entity, after) {
+                            if let Some(old_val) = entity.fields.get(&path) {
+                                if old_val != &new_val {
+                                    before.entry(path.clone()).or_insert_with(|| old_val.clone());
+                                    after.insert(path, new_val);
+                                }
+                            }
+                        }
+                        if let Some(new_age) = after.get(&FieldPath::from_static("age")).and_then(FieldValue::as_f64) {
+                            let yr_path = FieldPath::from_static("dob.year");
+                            if !after.contains_key(&yr_path) {
+                                if let Some(old_yr) = entity.fields.get(&yr_path) {
+                                    let target_yr = (2026.0 - new_age.round()).clamp(1950.0, 2015.0);
+                                    if let Some(new_yr) = old_yr.with_numeric(target_yr) {
+                                        if &new_yr != old_yr {
+                                            before.entry(yr_path.clone()).or_insert_with(|| old_yr.clone());
+                                            after.insert(yr_path, new_yr);
+                                        }
+                                    }
+                                }
+                            }
+                        } else if let Some(new_yr) = after.get(&FieldPath::from_static("dob.year")).and_then(FieldValue::as_f64) {
+                            let age_path = FieldPath::from_static("age");
+                            if !after.contains_key(&age_path) {
+                                if let Some(old_age) = entity.fields.get(&age_path) {
+                                    let target_age = (2026.0 - new_yr.round()).clamp(14.0, 60.0);
+                                    if let Some(new_age) = old_age.with_numeric(target_age) {
+                                        if &new_age != old_age {
+                                            before.entry(age_path.clone()).or_insert_with(|| old_age.clone());
+                                            after.insert(age_path, new_age);
+                                        }
                                     }
                                 }
                             }
                         }
-                        let frozen_count = st_ok.freezes.borrow_mut().upsert_batch(incoming);
-                        let _ = st_ok.persist_freezes_safe();
-                        st_ok.notify_kind(
-                            crate::ChangeKind::Freezes,
-                            &format!(
-                                "[APPLIED + FROZEN] '{tpl_name}' updated {n} field(s) & froze {frozen_count} attribute(s) across {target_count} target(s)."
-                            ),
-                        );
-                        status_ok.set_text(&format!(
-                            "[APPLIED + FROZEN] '{tpl_name}' updated {n} field(s) & froze {frozen_count} attribute(s) across {target_count} target(s)."
-                        ));
-                    } else {
-                        status_ok.set_text(&format!(
-                            "[APPLIED] Template '{tpl_name}' updated {n} field(s) across {target_count} target(s)."
-                        ));
+                    }
+                    for (field, old) in before.iter() {
+                        if let Some(new) = after.get(field) {
+                            if old != new {
+                                changes.push(fmeditor_core::journal::FieldChange {
+                                    entity_id: *entity_id,
+                                    field: field.clone(),
+                                    before: old.clone(),
+                                    after: new.clone(),
+                                });
+                            }
+                        }
                     }
                 }
-                Err(err) => status_ok.set_text(&format!("{err}")),
+                if changes.is_empty() {
+                    status_ok.set_text(&format!("No changes needed for template '{tpl_name}'."));
+                    apply_in_flight.set(false);
+                    return;
+                }
+
+                status_ok.set_text(&format!(
+                    "[APPLYING…] Template '{tpl_name}' ({} field(s) across {target_count} target(s))…",
+                    changes.len()
+                ));
+
+                // Run live memory writes & auto-freeze entity reads off the GTK UI thread so large
+                // templates never trigger GNOME/KDE "Application Not Responding".
+                let (res_tx, res_rx) = async_channel::bounded::<
+                    Result<(usize, Vec<fmeditor_core::freeze::FreezeRule>), String>,
+                >(1);
+                let enriched_bg = enriched.clone();
+                let freeze_ids_bg = freeze_ids.clone();
+                let backend_bg = std::sync::Arc::clone(&backend);
+                std::thread::Builder::new()
+                    .name("fmeditor-tpl-apply".into())
+                    .spawn(move || {
+                        let outcome = match backend_bg.apply_batch(&enriched_bg) {
+                            Ok(()) => {
+                                let mut incoming = Vec::new();
+                                if auto_freeze {
+                                    for eid in &freeze_ids_bg {
+                                        if let Ok(fresh) = backend_bg.get_entity(*eid) {
+                                            for (path, val) in &fresh.fields {
+                                                if path.0.starts_with("attributes.")
+                                                    || path.0.starts_with("footedness.")
+                                                {
+                                                    incoming.push(
+                                                        fmeditor_core::freeze::FreezeRule::for_entity(
+                                                            &fresh,
+                                                            path.clone(),
+                                                            val.clone(),
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok((enriched_bg.len(), incoming))
+                            }
+                            Err(err) => Err(err.to_string()),
+                        };
+                        let _ = res_tx.send_blocking(outcome);
+                    })
+                    .ok();
+
+                let st_done = st_ok.clone();
+                let status_done = status_ok.clone();
+                let tpl_done = tpl_name.clone();
+                let flag_done = Rc::clone(&apply_in_flight);
+                let change_count = changes.len();
+                gtk::glib::spawn_future_local(async move {
+                    match res_rx.recv().await {
+                        Ok(Ok((_, incoming_freezes))) => {
+                            let label = format!("Template: {tpl_done}");
+                            st_done.journal.borrow_mut().push(
+                                fmeditor_core::journal::JournalBatch::new(label.clone(), changes),
+                            );
+                            let mut frozen_count = 0usize;
+                            let mut freeze_changed = st_done.sync_freezes(&enriched);
+                            if auto_freeze && !incoming_freezes.is_empty() {
+                                frozen_count = st_done.freezes.borrow_mut().upsert_batch(incoming_freezes);
+                                freeze_changed = true;
+                            }
+                            let _ = st_done.persist_journal_safe();
+                            if freeze_changed {
+                                let _ = st_done.persist_freezes_safe();
+                            }
+                            for &id in enriched.keys() {
+                                st_done.refresh_pool_entity(id);
+                            }
+                            fmeditor_linux::memory::trim_heap();
+                            let msg = if auto_freeze {
+                                format!(
+                                    "[APPLIED + FROZEN] '{tpl_done}' updated {change_count} field(s) & froze {frozen_count} attribute(s) across {target_count} target(s)."
+                                )
+                            } else {
+                                format!(
+                                    "[APPLIED] Template '{tpl_done}' updated {change_count} field(s) across {target_count} target(s)."
+                                )
+                            };
+                            st_done.diag_log.ok("Writes", &msg);
+                            status_done.set_text(&msg);
+                            st_done.notify_kind(
+                                if auto_freeze {
+                                    crate::ChangeKind::Freezes
+                                } else {
+                                    crate::ChangeKind::Entities
+                                },
+                                &msg,
+                            );
+                        }
+                        Ok(Err(err)) => {
+                            st_done.diag_log.error(
+                                "Writes",
+                                format!("'Template: {tpl_done}' rejected: {err}"),
+                                "If pointers shifted after a save/load, wait 2s for auto-resync or click Re-sync Game Memory in Logs.",
+                            );
+                            status_done.set_text(&err);
+                        }
+                        Err(_) => {
+                            status_done.set_text("Template apply worker exited unexpectedly.");
+                        }
+                    }
+                    flag_done.set(false);
+                });
             }),
         );
     });

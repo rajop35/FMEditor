@@ -81,9 +81,20 @@ fn aggregate_nations(state: &AppState) -> Vec<NationSummary> {
 }
 
 pub fn build(page: &gtk::Box, state: &AppState) {
+    let top_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let search = gtk::SearchEntry::new();
+    search.set_hexpand(true);
     search.set_placeholder_text(Some("Search nations…"));
-    page.append(&search);
+    let load_all_nations = gtk::CheckButton::with_label("Load All");
+    load_all_nations.set_active(false);
+    load_all_nations.set_tooltip_text(Some("Unchecked: top 20 nations (fast). Checked: show every nation."));
+    let nation_count_lbl = gtk::Label::new(Some("0"));
+    nation_count_lbl.add_css_class("chip");
+    nation_count_lbl.add_css_class("chip-gold");
+    top_bar.append(&search);
+    top_bar.append(&load_all_nations);
+    top_bar.append(&nation_count_lbl);
+    page.append(&top_bar);
 
     let split_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     split_box.set_vexpand(true);
@@ -151,14 +162,25 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         let filtered_names = Rc::clone(&filtered_names);
         let list = list.clone();
         let search = search.clone();
+        let load_all = load_all_nations.clone();
+        let count_lbl = nation_count_lbl.clone();
         Rc::new(move || {
+            const MAX_TOP_NATIONS: usize = 20;
             let q = search.text().trim().to_ascii_lowercase();
+            let show_all = load_all.is_active() || !q.is_empty();
             while let Some(child) = list.first_child() {
                 list.remove(&child);
             }
+            let nations_ref = all_nations.borrow();
+            let total_available = nations_ref.len();
             let mut names = Vec::new();
-            for n in all_nations.borrow().iter() {
+            let mut matched_total = 0usize;
+            for n in nations_ref.iter() {
                 if !q.is_empty() && !n.name.to_ascii_lowercase().contains(&q) {
+                    continue;
+                }
+                matched_total += 1;
+                if !show_all && names.len() >= MAX_TOP_NATIONS {
                     continue;
                 }
                 names.push(n.name.clone());
@@ -182,6 +204,22 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                 let list_row = gtk::ListBoxRow::new();
                 list_row.set_child(Some(&row));
                 list.append(&list_row);
+            }
+            if !show_all && matched_total > MAX_TOP_NATIONS {
+                let note = gtk::Label::new(Some(&format!(
+                    "Showing top {MAX_TOP_NATIONS} of {matched_total} nations — search or enable Load All."
+                )));
+                note.add_css_class("retro-dim");
+                note.set_margin_top(6);
+                note.set_margin_bottom(6);
+                let note_row = gtk::ListBoxRow::new();
+                note_row.set_selectable(false);
+                note_row.set_activatable(false);
+                note_row.set_child(Some(&note));
+                list.append(&note_row);
+                count_lbl.set_text(&format!("{MAX_TOP_NATIONS}/{total_available}"));
+            } else {
+                count_lbl.set_text(&format!("{}/{}", names.len(), total_available));
             }
             *filtered_names.borrow_mut() = names;
         })
@@ -214,6 +252,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let rl_search = Rc::clone(&render_list);
     let debounced_search = debounce(std::time::Duration::from_millis(60), move || rl_search());
     search.connect_search_changed(move |_| debounced_search());
+
+    let rl_all = Rc::clone(&render_list);
+    let debounced_all = debounce(std::time::Duration::from_millis(25), move || rl_all());
+    load_all_nations.connect_toggled(move |_| debounced_all());
 
     let fn_sel = Rc::clone(&filtered_names);
     let sn_sel = Rc::clone(&selected_name);
@@ -396,52 +438,84 @@ fn populate_nation_detail(container: &gtk::Box, nation: &NationSummary, state: &
 
     notebook.append_page(&stats_tab, Some(&gtk::Label::new(Some("NATION STATS"))));
 
-    // Tab 3: National Pool Roster (top 60 sorted by CA)
-    let roster_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    roster_box.set_margin_top(8);
-    roster_box.set_margin_bottom(8);
-    roster_box.set_margin_start(8);
-    roster_box.set_margin_end(8);
-    let players = state.players();
-    let pmap = state.player_map();
-    for pid in nation.player_ids.iter().take(60) {
-        let Some(&idx) = pmap.get(pid) else { continue };
-        let p = &players[idx];
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        row.add_css_class("attr-row");
-        let left = gtk::Box::new(gtk::Orientation::Vertical, 1);
-        left.set_hexpand(true);
-        let nm = gtk::Label::new(Some(&p.name));
-        nm.set_xalign(0.0);
-        let age = p.field("age").and_then(FieldValue::as_f64).unwrap_or(0.0);
-        let club = match p.field("club_name") {
-            Some(FieldValue::String(s)) if !s.is_empty() => s.as_str(),
-            _ => "Free Agent",
-        };
-        let meta = gtk::Label::new(Some(&format!("AGE {age:.0} • {club}")));
-        meta.add_css_class("retro-subtitle");
-        meta.set_xalign(0.0);
-        left.append(&nm);
-        left.append(&meta);
-        row.append(&left);
-        let ca = p.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
-        let pa = p.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
-        row.append(&ca_pa_badge(ca, pa));
-        row.append(&saved_lists::add_to_list_button(p.id, state));
-        row.append(&saved_lists::quick_add_button(p.id, state, true));
-        roster_box.append(&row);
-    }
-    if nation.player_ids.len() > 60 {
-        let more = gtk::Label::new(Some(&format!(
-            "… showing top 60 of {} players sorted by CA.",
-            nation.player_ids.len()
-        )));
-        more.add_css_class("retro-dim");
-        more.set_margin_top(6);
-        roster_box.append(&more);
-    }
+    // Tab 3: National Pool Roster (default top 20 sorted by CA, with Load All toggle)
+    let roster_outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    roster_outer.set_margin_top(8);
+    roster_outer.set_margin_bottom(8);
+    roster_outer.set_margin_start(8);
+    roster_outer.set_margin_end(8);
+    let roster_hdr = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let roster_info = gtk::Label::new(Some(""));
+    roster_info.add_css_class("retro-dim");
+    roster_info.set_xalign(0.0);
+    roster_info.set_hexpand(true);
+    let roster_load_all = gtk::CheckButton::with_label("Load All");
+    roster_load_all.set_active(false);
+    roster_hdr.append(&roster_info);
+    roster_hdr.append(&roster_load_all);
+    roster_outer.append(&roster_hdr);
 
-    notebook.append_page(&roster_box, Some(&gtk::Label::new(Some("NATIONAL POOL"))));
+    let roster_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    roster_outer.append(&roster_box);
+
+    let render_roster: Rc<dyn Fn(bool)> = {
+        let state = state.clone();
+        let ids = nation.player_ids.clone();
+        let roster_box = roster_box.clone();
+        let roster_info = roster_info.clone();
+        Rc::new(move |show_all: bool| {
+            const MAX_TOP_POOL: usize = 20;
+            const MAX_ALL_POOL: usize = 200;
+            while let Some(c) = roster_box.first_child() {
+                roster_box.remove(&c);
+            }
+            let cap = if show_all { MAX_ALL_POOL } else { MAX_TOP_POOL };
+            let players = state.players();
+            let pmap = state.player_map();
+            for pid in ids.iter().take(cap) {
+                let Some(&idx) = pmap.get(pid) else { continue };
+                let p = &players[idx];
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                row.add_css_class("attr-row");
+                let left = gtk::Box::new(gtk::Orientation::Vertical, 1);
+                left.set_hexpand(true);
+                let nm = gtk::Label::new(Some(&p.name));
+                nm.set_xalign(0.0);
+                let age = p.field("age").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let club = match p.field("club_name") {
+                    Some(FieldValue::String(s)) if !s.is_empty() => s.as_str(),
+                    _ => "Free Agent",
+                };
+                let meta = gtk::Label::new(Some(&format!("AGE {age:.0} • {club}")));
+                meta.add_css_class("retro-subtitle");
+                meta.set_xalign(0.0);
+                left.append(&nm);
+                left.append(&meta);
+                row.append(&left);
+                let ca = p.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                let pa = p.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+                row.append(&ca_pa_badge(ca, pa));
+                row.append(&saved_lists::add_to_list_button(p.id, &state));
+                row.append(&saved_lists::quick_add_button(p.id, &state, true));
+                roster_box.append(&row);
+            }
+            let shown = ids.len().min(cap);
+            if ids.len() > cap {
+                roster_info.set_text(&format!(
+                    "Showing top {shown} of {} players sorted by CA{}",
+                    ids.len(),
+                    if show_all { " (capped at 200 for UI speed)." } else { " — check Load All for more." }
+                ));
+            } else {
+                roster_info.set_text(&format!("Showing all {shown} player(s) sorted by CA."));
+            }
+        })
+    };
+    render_roster(false);
+    let rr_toggle = Rc::clone(&render_roster);
+    roster_load_all.connect_toggled(move |cb| rr_toggle(cb.is_active()));
+
+    notebook.append_page(&roster_outer, Some(&gtk::Label::new(Some("NATIONAL POOL"))));
     container.append(&notebook);
 }
 

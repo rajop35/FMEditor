@@ -135,6 +135,10 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let club_combo = gtk::ComboBoxText::new();
     club_combo.set_hexpand(true);
 
+    let load_all_clubs = gtk::CheckButton::with_label("Load All");
+    load_all_clubs.set_active(false);
+    load_all_clubs.set_tooltip_text(Some("Unchecked: top 20 clubs (fast). Checked: load every club into the dropdown."));
+
     let club_search = gtk::SearchEntry::new();
     club_search.set_placeholder_text(Some("Filter club…"));
     club_search.set_width_chars(22);
@@ -147,6 +151,7 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     lc_bar.append(&league_combo);
     lc_bar.append(&club_lbl);
     lc_bar.append(&club_combo);
+    lc_bar.append(&load_all_clubs);
     lc_bar.append(&club_search);
     lc_bar.append(&add_shown_btn);
     page.append(&lc_bar);
@@ -425,26 +430,42 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         })
     };
 
-    // Populate Club dropdown from pre-ranked pool maps in <0.2ms (zero 120k player scans!).
+    // Populate Club dropdown from pre-ranked pool maps (default top 20 clubs when ALL LEAGUES
+    // is selected so GTK4 ComboBoxText stays instant unless the user checks "Load All").
+    let last_club_league: Rc<RefCell<Option<(String, bool)>>> = Rc::new(RefCell::new(None));
     let rebuild_club_combo: Rc<dyn Fn()> = {
         let state = state.clone();
         let league_combo = league_combo.clone();
         let club_combo = club_combo.clone();
+        let load_all = load_all_clubs.clone();
         let syncing = Rc::clone(&syncing_clubs);
+        let last_lg = Rc::clone(&last_club_league);
         Rc::new(move || {
+            let sel_league = league_combo.active_id().unwrap_or_else(|| "__all__".into());
+            let sel_str = sel_league.to_string();
+            let show_all = load_all.is_active();
+            if last_lg.borrow().as_ref() == Some(&(sel_str.clone(), show_all)) {
+                return;
+            }
+            *last_lg.borrow_mut() = Some((sel_str.clone(), show_all));
             syncing.set(true);
             let prev = club_combo.active_id();
-            let sel_league = league_combo.active_id().unwrap_or_else(|| "__all__".into());
             let ranked_all = state.all_clubs_ranked();
             let ranked_map = state.clubs_by_league_ranked();
             let empty_clubs: Vec<String> = Vec::new();
-            let ranked_clubs: &[String] = if sel_league == "__all__" {
+            let raw_clubs: &[String] = if sel_league == "__all__" {
                 ranked_all.as_slice()
             } else {
                 ranked_map
                     .get(sel_league.as_str())
                     .map(Vec::as_slice)
                     .unwrap_or(empty_clubs.as_slice())
+            };
+            const MAX_TOP_CLUBS: usize = 20;
+            let ranked_clubs: &[String] = if !show_all && sel_league == "__all__" && raw_clubs.len() > MAX_TOP_CLUBS {
+                &raw_clubs[..MAX_TOP_CLUBS]
+            } else {
+                raw_clubs
             };
 
             club_combo.remove_all();
@@ -480,17 +501,24 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let rcc_league = Rc::clone(&rebuild_club_combo);
     let rl_league = Rc::clone(&render_list);
     let sync_league_cb = Rc::clone(&syncing_leagues);
+    let debounced_league = debounce(std::time::Duration::from_millis(25), move || {
+        rcc_league();
+        rl_league();
+    });
     league_combo.connect_changed(move |_| {
         if !sync_league_cb.get() {
-            rcc_league();
-            rl_league();
+            debounced_league();
         }
     });
+    let rcc_all = Rc::clone(&rebuild_club_combo);
+    let debounced_all = debounce(std::time::Duration::from_millis(25), move || rcc_all());
+    load_all_clubs.connect_toggled(move |_| debounced_all());
     let rl_club = Rc::clone(&render_list);
     let sync_club_cb = Rc::clone(&syncing_clubs);
+    let debounced_club = debounce(std::time::Duration::from_millis(25), move || rl_club());
     club_combo.connect_changed(move |_| {
         if !sync_club_cb.get() {
-            rl_club();
+            debounced_club();
         }
     });
     let rl_club_search = Rc::clone(&render_list);
@@ -522,9 +550,11 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let sel_ref = Rc::clone(&selected_id);
     let rebuild_league_combo_backend = Rc::clone(&rebuild_league_combo);
     let rebuild_club_combo_backend = Rc::clone(&rebuild_club_combo);
+    let last_lg_reset = Rc::clone(&last_club_league);
     state.on_refresh_kinds(
         vec![crate::ChangeKind::Entities, crate::ChangeKind::BackendSwapped],
         move || {
+            last_lg_reset.borrow_mut().take();
             rebuild_league_combo_backend();
             rebuild_club_combo_backend();
             rl_ref();

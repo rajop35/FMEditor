@@ -492,18 +492,21 @@ fn build_players_draft(page: &gtk::Box, state: &AppState) {
     let rp_league = Rc::clone(&render_preview);
     let ec_league = Rc::clone(&excluded_clubs);
     let sync_lg_cb = Rc::clone(&syncing_leagues);
+    let debounced_league_preview = debounce(std::time::Duration::from_millis(30), move || rp_league(false));
     league_combo.connect_changed(move |_| {
         if !sync_lg_cb.get() {
             ec_league.borrow_mut().clear();
-            rp_league(false);
+            debounced_league_preview();
         }
     });
 
     let rp_spin = Rc::clone(&render_preview);
-    per_club_spin.connect_value_changed(move |_| rp_spin(false));
+    let debounced_spin_preview = debounce(std::time::Duration::from_millis(60), move || rp_spin(false));
+    per_club_spin.connect_value_changed(move |_| debounced_spin_preview());
 
     let rp_ca = Rc::clone(&render_preview);
-    max_ca_spin.connect_value_changed(move |_| rp_ca(false));
+    let debounced_ca_preview = debounce(std::time::Duration::from_millis(60), move || rp_ca(false));
+    max_ca_spin.connect_value_changed(move |_| debounced_ca_preview());
 
     let rp_swap = Rc::clone(&render_preview);
     let rl_swap = Rc::clone(&rebuild_leagues);
@@ -853,10 +856,11 @@ fn build_clubs_draft(page: &gtk::Box, state: &AppState) {
     let rp_lg = Rc::clone(&render_preview);
     let ec_lg = Rc::clone(&excluded_ids);
     let sync_lg = Rc::clone(&syncing_leagues);
+    let debounced_lg = debounce(std::time::Duration::from_millis(30), move || rp_lg(false));
     league_combo.connect_changed(move |_| {
         if !sync_lg.get() {
             ec_lg.borrow_mut().clear();
-            rp_lg(false);
+            debounced_lg();
         }
     });
 
@@ -1254,11 +1258,14 @@ fn build_staff_draft(page: &gtk::Box, state: &AppState) {
         let rc = Rc::clone(&rebuild_clubs);
         let ec = Rc::clone(&excluded_ids);
         let rp = Rc::clone(&render_preview);
+        let trigger = debounce(std::time::Duration::from_millis(30), move || {
+            rc();
+            rp(false);
+        });
         league_combo.connect_changed(move |_| {
             if !sync.get() {
                 ec.borrow_mut().clear();
-                rc();
-                rp(false);
+                trigger();
             }
         });
     }
@@ -1277,19 +1284,21 @@ fn build_staff_draft(page: &gtk::Box, state: &AppState) {
         let sync = Rc::clone(&syncing);
         let ec = Rc::clone(&excluded_ids);
         let rp = Rc::clone(&render_preview);
+        let trigger = debounce(std::time::Duration::from_millis(30), move || rp(false));
         club_combo.connect_changed(move |_| {
             if !sync.get() {
                 ec.borrow_mut().clear();
-                rp(false);
+                trigger();
             }
         });
     }
     {
         let ec = Rc::clone(&excluded_ids);
         let rp = Rc::clone(&render_preview);
+        let trigger = debounce(std::time::Duration::from_millis(30), move || rp(false));
         role_combo.connect_changed(move |_| {
             ec.borrow_mut().clear();
-            rp(false);
+            trigger();
         });
     }
     {
