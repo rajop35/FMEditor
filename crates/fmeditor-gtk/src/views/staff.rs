@@ -13,15 +13,40 @@ use fmeditor_core::{
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 const STAFF_ATTRS: &[&str] = &[
-    "attributes.coaching",
+    // Coaching
+    "attributes.coaching", // FM26 Attacking coaching (0x032)
+    "attributes.defending_coaching",
+    "attributes.fitness_coaching",
+    "attributes.goalkeeping_coaching",
+    "attributes.possession_coaching",
+    "attributes.technical_coaching",
     "attributes.tactical",
+    "attributes.set_pieces_coaching",
     "attributes.working_with_youngsters",
-    "attributes.judging_ability",
-    "attributes.judging_potential",
+    // Mental
+    "attributes.determination",
     "attributes.man_management",
     "attributes.motivating",
     "attributes.discipline",
+    // Knowledge
+    "attributes.judging_ability",
+    "attributes.judging_potential",
+    "attributes.judging_staff",
+    "attributes.tactical_knowledge",
+    "attributes.data_analysis",
+    "attributes.negotiating",
+    // Medical
+    "attributes.physiotherapy",
+    "attributes.sports_science",
+    // Personality / Hidden
     "attributes.adaptability",
+    "attributes.hidden.ambition",
+    "attributes.hidden.loyalty",
+    "attributes.hidden.pressure",
+    "attributes.hidden.professionalism",
+    "attributes.hidden.sportsmanship",
+    "attributes.hidden.temperament",
+    "attributes.hidden.controversy",
 ];
 
 pub fn build(page: &gtk::Box, state: &AppState) {

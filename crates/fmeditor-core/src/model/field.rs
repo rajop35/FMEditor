@@ -231,7 +231,40 @@ pub fn field_catalog(kind: EntityKind) -> Vec<FieldMetadata> {
             add("nationality", "Identity", None, None, None);
         }
         EntityKind::Staff => {
-            for path in ["attributes.coaching", "attributes.tactical", "attributes.mental", "attributes.working_with_youngsters", "attributes.judging_ability", "attributes.judging_potential", "attributes.man_management", "attributes.motivating", "attributes.discipline", "attributes.adaptability", "attributes.scouting", "attributes.sports_science", "attributes.goalkeeping_coaching", "attributes.defending_coaching", "attributes.attacking_coaching", "attributes.fitness_coaching"] {
+            for path in [
+                "attributes.coaching",
+                "attributes.defending_coaching",
+                "attributes.fitness_coaching",
+                "attributes.goalkeeping_coaching",
+                "attributes.possession_coaching",
+                "attributes.technical_coaching",
+                "attributes.tactical",
+                "attributes.set_pieces_coaching",
+                "attributes.working_with_youngsters",
+                "attributes.determination",
+                "attributes.man_management",
+                "attributes.motivating",
+                "attributes.discipline",
+                "attributes.judging_ability",
+                "attributes.judging_potential",
+                "attributes.judging_staff",
+                "attributes.tactical_knowledge",
+                "attributes.data_analysis",
+                "attributes.negotiating",
+                "attributes.physiotherapy",
+                "attributes.sports_science",
+                "attributes.adaptability",
+                "attributes.hidden.ambition",
+                "attributes.hidden.loyalty",
+                "attributes.hidden.pressure",
+                "attributes.hidden.professionalism",
+                "attributes.hidden.sportsmanship",
+                "attributes.hidden.temperament",
+                "attributes.hidden.controversy",
+                "attributes.mental",
+                "attributes.scouting",
+                "attributes.attacking_coaching",
+            ] {
                 add(path, "Staff attributes", Some(1.0), Some(20.0), None);
             }
             for path in ["roles.manager", "roles.coach", "roles.scout", "roles.medical"] { add(path, "Staff roles", None, None, None); }

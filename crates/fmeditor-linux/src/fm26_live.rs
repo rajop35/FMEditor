@@ -557,15 +557,41 @@ const PLAYER_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
 ];
 
 const STAFF_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
-    ("attributes.coaching", 0x032, FieldEncoding::EncodedU8),
+    // Coaching (verified FM26 26.3.2 offsets from barak14/fm-editor src/fields/fm26/staff.rs)
+    ("attributes.goalkeeping_coaching", 0x02B, FieldEncoding::EncodedU8),
+    ("attributes.coaching", 0x032, FieldEncoding::EncodedU8), // FM26 Attacking coaching
+    ("attributes.defending_coaching", 0x033, FieldEncoding::EncodedU8),
+    ("attributes.fitness_coaching", 0x034, FieldEncoding::EncodedU8),
+    ("attributes.possession_coaching", 0x035, FieldEncoding::EncodedU8),
+    ("attributes.technical_coaching", 0x036, FieldEncoding::EncodedU8),
     ("attributes.tactical", 0x037, FieldEncoding::EncodedU8),
+    ("attributes.set_pieces_coaching", 0x043, FieldEncoding::EncodedU8),
     ("attributes.working_with_youngsters", 0x01C, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.judging_ability", 0x02C, FieldEncoding::EncodedU8),
-    ("attributes.judging_potential", 0x02D, FieldEncoding::EncodedU8),
+    // Mental
+    ("attributes.discipline", 0x014, FieldEncoding::DirectU8 { max: 20 }), // FM26 Authority
+    ("attributes.determination", 0x01D, FieldEncoding::EncodedU8),
     ("attributes.man_management", 0x02E, FieldEncoding::EncodedU8),
     ("attributes.motivating", 0x02F, FieldEncoding::EncodedU8),
-    ("attributes.discipline", 0x014, FieldEncoding::DirectU8 { max: 20 }),
+    // Knowledge
+    ("attributes.judging_ability", 0x02C, FieldEncoding::EncodedU8),
+    ("attributes.judging_potential", 0x02D, FieldEncoding::EncodedU8),
+    ("attributes.tactical_knowledge", 0x031, FieldEncoding::EncodedU8),
+    ("attributes.data_analysis", 0x03C, FieldEncoding::EncodedU8),
+    ("attributes.negotiating", 0x041, FieldEncoding::EncodedU8),
+    ("attributes.judging_staff", 0x042, FieldEncoding::EncodedU8),
+    // Medical
+    ("attributes.physiotherapy", 0x030, FieldEncoding::EncodedU8),
+    ("attributes.sports_science", 0x03F, FieldEncoding::EncodedU8),
+    // Personality / Hidden
     ("attributes.adaptability", 0x170, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.ambition", 0x171, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.loyalty", 0x172, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.pressure", 0x173, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.professionalism", 0x174, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.sportsmanship", 0x175, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.temperament", 0x176, FieldEncoding::DirectU8 { max: 20 }),
+    ("attributes.hidden.controversy", 0x177, FieldEncoding::DirectU8 { max: 20 }),
+    // Ability & Reputation
     ("attributes.ca", 0x0DA, FieldEncoding::U16 { max: 200 }),
     ("attributes.pa", 0x0DC, FieldEncoding::U16 { max: 200 }),
     ("reputation", 0x0D6, FieldEncoding::U16 { max: 10_000 }),
@@ -1757,9 +1783,30 @@ mod tests {
             ptr: base_ptr,
         };
         assert_eq!(s.resolve("attributes.judging_ability").unwrap().address, base_ptr + 0x02C);
+        assert_eq!(s.resolve("attributes.goalkeeping_coaching").unwrap().address, base_ptr + 0x02B);
+        assert_eq!(s.resolve("attributes.defending_coaching").unwrap().address, base_ptr + 0x033);
+        assert_eq!(s.resolve("attributes.fitness_coaching").unwrap().address, base_ptr + 0x034);
+        assert_eq!(s.resolve("attributes.possession_coaching").unwrap().address, base_ptr + 0x035);
+        assert_eq!(s.resolve("attributes.technical_coaching").unwrap().address, base_ptr + 0x036);
+        assert_eq!(s.resolve("attributes.set_pieces_coaching").unwrap().address, base_ptr + 0x043);
+        assert_eq!(s.resolve("attributes.determination").unwrap().address, base_ptr + 0x01D);
+        assert_eq!(s.resolve("attributes.tactical_knowledge").unwrap().address, base_ptr + 0x031);
+        assert_eq!(s.resolve("attributes.data_analysis").unwrap().address, base_ptr + 0x03C);
+        assert_eq!(s.resolve("attributes.negotiating").unwrap().address, base_ptr + 0x041);
+        assert_eq!(s.resolve("attributes.judging_staff").unwrap().address, base_ptr + 0x042);
+        assert_eq!(s.resolve("attributes.physiotherapy").unwrap().address, base_ptr + 0x030);
+        assert_eq!(s.resolve("attributes.sports_science").unwrap().address, base_ptr + 0x03F);
         assert_eq!(s.resolve("attributes.ca").unwrap().address, base_ptr + 0x0DA);
         assert_eq!(s.resolve("attributes.adaptability").unwrap().address, base_ptr + 0x170);
+        assert_eq!(s.resolve("attributes.hidden.professionalism").unwrap().address, base_ptr + 0x174);
+        assert_eq!(s.resolve("attributes.hidden.controversy").unwrap().address, base_ptr + 0x177);
         assert!(s.resolve("roles.manager").is_none());
         assert!(s.resolve("roles.coach").is_none());
+
+        // Ensure zero duplicate offsets across STAFF_ATTR_OFFSETS.
+        let mut seen = std::collections::HashSet::new();
+        for &(name, off, _) in STAFF_ATTR_OFFSETS {
+            assert!(seen.insert(off), "duplicate staff offset {off:#x} on {name}");
+        }
     }
 }
