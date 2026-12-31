@@ -551,7 +551,11 @@ const PLAYER_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
     ("attributes.pa", 0x0266, FieldEncoding::U16 { max: 200 }),
     ("condition.morale", 0x026C, FieldEncoding::DirectU8 { max: 20 }),
     ("contract.wage", 0x0248, FieldEncoding::U32),
+    ("reputation.home", 0x025E, FieldEncoding::U16 { max: 10_000 }),
     ("reputation", 0x0260, FieldEncoding::U16 { max: 10_000 }),
+    ("reputation.world", 0x0262, FieldEncoding::U16 { max: 10_000 }),
+    // Hidden (direct player struct, verified FM26 26.3.2)
+    ("attributes.hidden.injury_proneness", 0x018F, FieldEncoding::EncodedU8),
     // Identity / Career (Person subobject fields such as hidden/dob resolved dynamically via vbptr)
     ("height", 0x022E, FieldEncoding::U16 { max: 250 }),
 ];
@@ -1717,6 +1721,9 @@ mod tests {
         assert_eq!(age.decode(&1999u16.to_le_bytes()), Some(FieldValue::U8(27)));
         let wage = p.resolve("contract.wage").expect("contract.wage");
         assert_eq!(wage.address, base_ptr + 0x0248);
+        assert_eq!(p.resolve("attributes.hidden.injury_proneness").unwrap().address, base_ptr + 0x018F);
+        assert_eq!(p.resolve("reputation.home").unwrap().address, base_ptr + 0x025E);
+        assert_eq!(p.resolve("reputation.world").unwrap().address, base_ptr + 0x0262);
 
         // Unverified / unsafe pointer-container fields stay strictly disabled in live writes
         assert!(p.resolve("traits_mask").is_none());

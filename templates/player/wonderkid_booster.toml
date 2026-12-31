@@ -42,3 +42,8 @@ value = { type = "u8", value = 12 }
 field = "attributes.physical.natural_fitness"
 mode = "floor"
 value = { type = "u8", value = 15 }
+
+[[rules]]
+field = "attributes.hidden.injury_proneness"
+mode = "cap"
+value = { type = "u8", value = 5 }

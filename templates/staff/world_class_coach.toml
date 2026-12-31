@@ -1,7 +1,17 @@
 name = "World Class Coach"
 kind = "staff"
-description = "Set coaching and tactical qualities to elite levels."
+description = "Elevates coaching, tactical, mental, scouting, and personality attributes to world-class levels (18+, CA/PA 190) while keeping Discipline (14), Temperament (12), and Controversy (4) balanced."
 variables = []
+
+[[rules]]
+field = "attributes.ca"
+mode = "floor"
+value = { type = "u8", value = 190 }
+
+[[rules]]
+field = "attributes.pa"
+mode = "floor"
+value = { type = "u8", value = 190 }
 
 [[rules]]
 field = "attributes.coaching"
@@ -9,6 +19,81 @@ mode = "floor"
 value = { type = "u8", value = 18 }
 
 [[rules]]
+field = "attributes.defending_coaching"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.possession_coaching"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.technical_coaching"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
 field = "attributes.tactical"
 mode = "floor"
 value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.working_with_youngsters"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.determination"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.man_management"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.motivating"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.discipline"
+mode = "set"
+value = { type = "u8", value = 14 }
+
+[[rules]]
+field = "attributes.judging_ability"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.judging_potential"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.tactical_knowledge"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.adaptability"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.hidden.professionalism"
+mode = "floor"
+value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.hidden.temperament"
+mode = "set"
+value = { type = "u8", value = 12 }
+
+[[rules]]
+field = "attributes.hidden.controversy"
+mode = "set"
+value = { type = "u8", value = 4 }

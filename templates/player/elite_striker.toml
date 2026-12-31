@@ -16,9 +16,15 @@ value = { type = "u8", value = 185 }
 position_filter = "position.striker"
 
 [[rules]]
-field = "attributes.rca"
+field = "reputation.world"
 mode = "floor"
-value = { type = "u8", value = 175 }
+value = { type = "i32", value = 8500 }
+position_filter = "position.striker"
+
+[[rules]]
+field = "attributes.hidden.injury_proneness"
+mode = "cap"
+value = { type = "u8", value = 5 }
 position_filter = "position.striker"
 
 [[rules]]

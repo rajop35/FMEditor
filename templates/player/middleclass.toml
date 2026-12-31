@@ -14,11 +14,6 @@ field = "attributes.pa"
 mode = "set"
 value = { type = "u8", value = 200 }
 
-[[rules]]
-field = "attributes.rca"
-mode = "set"
-value = { type = "u8", value = 195 }
-
 # Technical (varied 13–17 around 15)
 [[rules]]
 field = "attributes.technical.corners"
@@ -247,6 +242,11 @@ value = { type = "u8", value = 5 }
 field = "attributes.hidden.temperament"
 mode = "set"
 value = { type = "u8", value = 12 }
+
+[[rules]]
+field = "attributes.hidden.injury_proneness"
+mode = "set"
+value = { type = "u8", value = 6 }
 
 # Goalkeeping (varied 13–17 around 15)
 [[rules]]

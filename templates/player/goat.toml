@@ -1,6 +1,6 @@
 name = "GOAT"
 kind = "player"
-description = "Maxes every outfield, mental, physical, hidden, and footedness stat to 20 (CA/PA 200) — only Aggression is set to 12."
+description = "Maxes every outfield, mental, physical, GK, hidden, footedness, and reputation stat (CA/PA 200, Morale 20, Injury Proneness 1) — Aggression 12, Temperament 12, Controversy 3."
 variables = []
 
 # Ability
@@ -15,9 +15,24 @@ mode = "set"
 value = { type = "u8", value = 200 }
 
 [[rules]]
-field = "attributes.rca"
+field = "condition.morale"
 mode = "set"
-value = { type = "u8", value = 200 }
+value = { type = "u8", value = 20 }
+
+[[rules]]
+field = "reputation"
+mode = "set"
+value = { type = "i32", value = 10000 }
+
+[[rules]]
+field = "reputation.home"
+mode = "set"
+value = { type = "i32", value = 10000 }
+
+[[rules]]
+field = "reputation.world"
+mode = "set"
+value = { type = "i32", value = 10000 }
 
 # Technical (all 20)
 [[rules]]
@@ -247,6 +262,11 @@ value = { type = "u8", value = 3 }
 field = "attributes.hidden.temperament"
 mode = "set"
 value = { type = "u8", value = 12 }
+
+[[rules]]
+field = "attributes.hidden.injury_proneness"
+mode = "set"
+value = { type = "u8", value = 1 }
 
 # Goalkeeping (all 20 — truly everything max)
 [[rules]]

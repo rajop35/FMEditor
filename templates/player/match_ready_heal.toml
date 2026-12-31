@@ -1,47 +1,27 @@
 name = "Match Ready"
 kind = "player"
-description = "Clears injuries/bans, removes unhappiness, and restores fitness, sharpness, and morale."
+description = "Restores morale (20), natural fitness (20), stamina (18+), lowers injury proneness (cap 3), and keeps hidden temperament/controversy healthy using live-mapped FM26 fields."
 variables = []
-
-[[rules]]
-field = "condition.fitness"
-mode = "floor"
-value = { type = "u8", value = 98 }
-
-[[rules]]
-field = "condition.sharpness"
-mode = "floor"
-value = { type = "u8", value = 95 }
 
 [[rules]]
 field = "condition.morale"
 mode = "floor"
-value = { type = "u8", value = 95 }
+value = { type = "u8", value = 20 }
 
 [[rules]]
-field = "status.injured"
-mode = "set"
-value = { type = "bool", value = false }
+field = "attributes.physical.natural_fitness"
+mode = "floor"
+value = { type = "u8", value = 20 }
 
 [[rules]]
-field = "injury.days_remaining"
-mode = "set"
-value = { type = "u8", value = 0 }
+field = "attributes.physical.stamina"
+mode = "floor"
+value = { type = "u8", value = 18 }
 
 [[rules]]
-field = "status.banned"
-mode = "set"
-value = { type = "bool", value = false }
-
-[[rules]]
-field = "ban.matches_remaining"
-mode = "set"
-value = { type = "u8", value = 0 }
-
-[[rules]]
-field = "status.unhappy"
-mode = "set"
-value = { type = "bool", value = false }
+field = "attributes.hidden.injury_proneness"
+mode = "cap"
+value = { type = "u8", value = 3 }
 
 [[rules]]
 field = "attributes.hidden.controversy"

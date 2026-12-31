@@ -1,6 +1,6 @@
 name = "Maldini"
 kind = "player"
-description = "Legendary defender blueprint: every defensive, positioning, leadership, and personality stat at 20, with all other outfield attributes high (15–19)."
+description = "Legendary defender blueprint: every defensive, positioning, leadership, and personality stat at 20, other outfield stats 15–19, Injury Proneness capped at 2, and Reputation 9500+."
 variables = []
 
 # Ability (FM-accurate for 15–20 across every attribute and maxed defending)
@@ -15,9 +15,19 @@ mode = "floor"
 value = { type = "u8", value = 200 }
 
 [[rules]]
-field = "attributes.rca"
+field = "reputation"
 mode = "floor"
-value = { type = "u8", value = 200 }
+value = { type = "i32", value = 9500 }
+
+[[rules]]
+field = "reputation.home"
+mode = "floor"
+value = { type = "i32", value = 9500 }
+
+[[rules]]
+field = "reputation.world"
+mode = "floor"
+value = { type = "i32", value = 9500 }
 
 # Positions (two-footed CB / LB icon)
 [[rules]]
@@ -274,3 +284,8 @@ value = { type = "u8", value = 19 }
 field = "attributes.hidden.adaptability"
 mode = "floor"
 value = { type = "u8", value = 18 }
+
+[[rules]]
+field = "attributes.hidden.injury_proneness"
+mode = "cap"
+value = { type = "u8", value = 2 }

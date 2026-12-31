@@ -1,6 +1,6 @@
 name = "Tycoon Takeover"
 kind = "club"
-description = "Maxes bank balance (2.0B), transfer budget/remaining (1.5B), keeps wage/reputation floors and sugar daddy flag."
+description = "Maxes bank balance (2.0B), transfer budget/remaining (1.5B), and sets wage budget floor (5.0M) using verified live FM26 club finance offsets."
 variables = []
 
 [[rules]]
@@ -22,13 +22,3 @@ value = { type = "i64", value = 1500000000 }
 field = "finances.wage_budget"
 mode = "floor"
 value = { type = "i64", value = 5000000 }
-
-[[rules]]
-field = "finances.sugar_daddy"
-mode = "set"
-value = { type = "bool", value = true }
-
-[[rules]]
-field = "reputation"
-mode = "floor"
-value = { type = "i32", value = 8500 }
