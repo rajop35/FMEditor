@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=FMEditor
+GenericName=Football Manager Real-Time Editor
+Comment=Linux-native real-time memory editor for Football Manager (FM24 / FM26 / FM27)
+Exec=fmeditor
+Icon=io.github.rajop35.FMEditor
+Terminal=false
+Categories=Game;Utility;
+Keywords=football;manager;fm24;fm26;fm27;editor;wine;proton;
+StartupWMClass=io.github.rajop35.FMEditor

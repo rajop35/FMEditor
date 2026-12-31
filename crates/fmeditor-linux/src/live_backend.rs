@@ -162,6 +162,7 @@ mod tests {
             plugin_info: Some(Pe64Info { size_of_image: 0x1000, time_date_stamp: 1, sections: vec![], product_version: Some("1.0".into()) }),
             module_base: Some(0x1000),
             image_regions: vec![MapRegion { start: 0x1000, end: 0x2000, permissions: "rw-p".into(), offset: 0, path: None }],
+            game_version: Some(fmeditor_core::game::GameVersion::Fm26),
         }
     }
 

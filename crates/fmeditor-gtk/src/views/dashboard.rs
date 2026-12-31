@@ -117,14 +117,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     // Live process discovery panel
     let proc_panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
     proc_panel.add_css_class("retro-panel");
-    proc_panel.append(&section_label("Live FM26 Wine / Proton Connection"));
+    proc_panel.append(&section_label("Live Football Manager Connection (FM24 / FM26 / FM27)"));
     let scan_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let scan_btn = gtk::Button::with_label("Scan Process");
     let attach_ro_btn = gtk::Button::with_label("Attach Read-Only");
     let attach_rw_btn = gtk::Button::with_label("Attach Read-Write");
     attach_rw_btn.add_css_class("retro-accent");
     let demo_btn = gtk::Button::with_label("Demo Mode");
-    let proc_hint = gtk::Label::new(Some("Loads real players, staff, and clubs from running FM26"));
+    let proc_hint = gtk::Label::new(Some("Auto-detects FM24 (fm.exe), FM26 & FM27 (game_plugin.dll)"));
     proc_hint.add_css_class("retro-dim");
     scan_row.append(&scan_btn);
     scan_row.append(&attach_ro_btn);
@@ -133,7 +133,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     scan_row.append(&proc_hint);
     proc_panel.append(&scan_row);
 
-    let auto_attach_chk = gtk::CheckButton::with_label("Auto-attach to FM26 on launch (Read-Write)");
+    let opts_row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    let auto_attach_chk = gtk::CheckButton::with_label("Auto-attach on launch (FM26 Verified R/W • FM24/27 R/O)");
     auto_attach_chk.set_active(fmeditor_core::settings::AppSettings::load_default().auto_attach_on_launch);
     auto_attach_chk.connect_toggled(|chk| {
         let s = fmeditor_core::settings::AppSettings {
@@ -141,7 +142,16 @@ pub fn build(page: &gtk::Box, state: &AppState) {
         };
         let _ = s.save_default();
     });
-    proc_panel.append(&auto_attach_chk);
+    let exp_rw_chk = gtk::CheckButton::with_label("Allow Experimental R/W (FM24 / FM27)");
+    exp_rw_chk.set_active(state.allow_experimental_writes.get());
+    exp_rw_chk.set_tooltip_text(Some(
+        "FM24 and FM27 schemas are sourced from open-source layouts and default to Read-Only. Enable only on a backed-up test save.",
+    ));
+    let exp_flag = Rc::clone(&state.allow_experimental_writes);
+    exp_rw_chk.connect_toggled(move |chk| exp_flag.set(chk.is_active()));
+    opts_row.append(&auto_attach_chk);
+    opts_row.append(&exp_rw_chk);
+    proc_panel.append(&opts_row);
 
     let proc_output = gtk::Label::new(Some("Press SCAN to inspect running processes for fm.exe and game_plugin.dll."));
     proc_output.add_css_class("retro-mono");
@@ -181,6 +191,14 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                     let lines: Vec<String> = candidates
                         .iter()
                         .map(|c| {
+                            let game_tag = c
+                                .game_version
+                                .map(|g| g.short_label())
+                                .unwrap_or("FM?");
+                            let mod_name = c
+                                .game_version
+                                .map(|g| g.module_name())
+                                .unwrap_or("game_plugin.dll");
                             let base_str = c
                                 .module_base
                                 .map(|b| format!(" @ {b:#x}"))
@@ -190,16 +208,16 @@ pub fn build(page: &gtk::Box, state: &AppState) {
                                 .as_ref()
                                 .map(|pe| {
                                     format!(
-                                        "game_plugin.dll{base_str} | v{} | ts={} | SizeOfImage={:#x} | {} section(s)",
+                                        "{mod_name}{base_str} | v{} | ts={} | SizeOfImage={:#x} | {} section(s)",
                                         pe.product_version.as_deref().unwrap_or("n/a"),
                                         pe.time_date_stamp,
                                         pe.size_of_image,
                                         pe.sections.len()
                                     )
                                 })
-                                .unwrap_or_else(|| "game_plugin.dll not yet mapped".into());
+                                .unwrap_or_else(|| format!("{mod_name} not yet mapped"));
                             format!(
-                                "[{}] PID {} | {}\n  Prefix: {}\n  Module: {}",
+                                "[{} • {game_tag}] PID {} | {}\n  Prefix: {}\n  Module: {}",
                                 c.launcher.label(),
                                 c.pid,
                                 c.executable.display(),
@@ -408,6 +426,12 @@ fn build_save_row(save: SaveFileInfo, state: AppState, status_ui: gtk::Label) ->
     info_box.append(&title);
     info_box.append(&sub);
     row.append(&info_box);
+    if let Some(gv) = save.game_version {
+        row.append(&chip(
+            gv.short_label(),
+            if gv == fmeditor_core::game::GameVersion::Fm26 { "chip-ok" } else { "chip-loan" },
+        ));
+    }
 
     let save_for_link = Rc::new(save.clone());
     let is_linked = save.is_valid && *state.active_save_fingerprint.borrow() == save.fingerprint;
@@ -519,38 +543,55 @@ fn conn_card(title: &str, value: &str, border_css: &str, val_css: &str) -> (gtk:
 }
 
 fn attach_live_fm26(state: &AppState, output: &gtk::Label, read_write: bool) {
+    let allow_exp = state.allow_experimental_writes.get();
     let mode_txt = if read_write { "LIVE R/W" } else { "LIVE R/O" };
-    output.set_text(&format!("Attaching to running FM26 ({mode_txt}) and loading players, clubs, and staff…"));
+    output.set_text(&format!("Attaching to running FM game ({mode_txt}) and loading players, clubs, and staff…"));
     let st_ui = state.clone();
     let out_ui = output.clone();
     let log_bg = state.diag_log.clone();
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || {
-        let result = (|| -> anyhow::Result<(u32, Arc<dyn GameBackend>, String)> {
+        let result = (|| -> anyhow::Result<(u32, Arc<dyn GameBackend>, String, String)> {
             let candidates = fmeditor_linux::discovery::scan_processes();
             let cand = candidates
                 .into_iter()
                 .find(|c| c.module_base.is_some())
-                .ok_or_else(|| anyhow::anyhow!("No running fm.exe with game_plugin.dll mapped was found."))?;
+                .ok_or_else(|| anyhow::anyhow!("No running fm.exe with a mapped game module (fm.exe / game_plugin.dll) was found."))?;
             let pid = cand.pid;
             let base = cand.module_base.unwrap_or(0);
-            let live = fmeditor_linux::fm26_live::Fm26LiveBackend::attach_with_log(cand, read_write, Some(log_bg))?;
+            let live = fmeditor_linux::fm26_live::LiveFmBackend::attach_with_options(
+                cand,
+                read_write,
+                allow_exp,
+                Some(log_bg),
+            )?;
+            let gv = live.game_version();
+            let tier = live.verification_tier();
+            let actual_mode = if live.mode() == BackendMode::LiveReadWrite { "LIVE R/W" } else { "LIVE R/O" };
             let pc = live.entity_count(EntityKind::Player);
             let cc = live.entity_count(EntityKind::Club);
             let sc = live.entity_count(EntityKind::Staff);
             let msg = format!(
-                "Connected to FM26 PID {pid} (game_plugin.dll @ {base:#x}) in {mode_txt} mode!\nLoaded {pc} players • {cc} clubs • {sc} staff."
+                "Connected to {} [{}] PID {pid} ({} @ {base:#x}) in {actual_mode} mode!\nLoaded {pc} players • {cc} clubs • {sc} staff.",
+                gv.short_label(),
+                tier.label(),
+                gv.module_name()
             );
-            Ok((pid, Arc::new(live) as Arc<dyn GameBackend>, msg))
+            let status_msg = format!(
+                "[{actual_mode}] Connected to {} [{}] PID {pid} — real data loaded across all tabs!",
+                gv.short_label(),
+                tier.label()
+            );
+            Ok((pid, Arc::new(live) as Arc<dyn GameBackend>, msg, status_msg))
         })();
         let _ = tx.send_blocking(result);
     });
     glib::spawn_future_local(async move {
         match rx.recv().await {
-            Ok(Ok((pid, backend, msg))) => {
+            Ok(Ok((pid, backend, msg, status_msg))) => {
                 *st_ui.detected_pid.borrow_mut() = Some(pid);
                 out_ui.set_text(&msg);
-                st_ui.set_backend(backend, &format!("[{mode_txt}] Connected to FM26 PID {pid} — real data loaded across all tabs!"));
+                st_ui.set_backend(backend, &status_msg);
             }
             Ok(Err(err)) => out_ui.set_text(&format!("Attach failed: {err}")),
             Err(err) => out_ui.set_text(&format!("Attach failed: worker stopped ({err})")),

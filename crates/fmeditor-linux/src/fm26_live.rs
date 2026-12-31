@@ -13,11 +13,13 @@ use crate::{
     discovery::ProcessCandidate,
     memory::{read_memory, read_memory_into, write_memory},
     saves::is_fm_saving_now,
+    schemas::{schema_for, FieldEncoding, GameSchema},
 };
 use fmeditor_core::{
     backend::{AttachmentInfo, BackendError, BackendMode, Diagnostic, GameBackend},
     diag_log::DiagLog,
     freeze::FreezeRule,
+    game::{GameVersion, VerificationTier},
     model::{Entity, EntityId, EntityKind, FieldPath, FieldValue},
 };
 use std::{
@@ -28,7 +30,7 @@ use std::{
     },
 };
 
-// FM26 2026-10 patch entity pointer-array RVAs relative to `game_plugin.dll` base.
+// Re-export FM26 26.3.2 constants for backwards compatibility; runtime uses `self.schema`.
 pub const RVA_PLAYERS_DATA: u64 = 0x4E4_9678;
 pub const RVA_PLAYERS_END: u64 = 0x4E4_9680;
 pub const RVA_STAFF_DATA: u64 = 0x4E4_96C0;
@@ -37,25 +39,15 @@ pub const RVA_CLUBS_DATA: u64 = 0x4E4_9830;
 pub const RVA_CLUBS_END: u64 = 0x4E4_9838;
 
 const PLAYER_STRUCT_SIZE: usize = 0x440;
-const STAFF_STRUCT_SIZE: usize = 0x240;
-const CLUB_READ_SIZE: usize = 0x180;
+const STAFF_STRUCT_SIZE: usize = 0x268; // Max across FM24 (0x268), FM26 (0x240), FM27 (0x240)
 const SAVE_COOLDOWN_MS: u64 = 4_000;
+
+pub type LiveFmBackend = Fm26LiveBackend;
 
 fn monotonic_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
-
-const PLAYER_PERSON_HIDDEN_OFFSETS: &[(&str, usize)] = &[
-    ("attributes.hidden.adaptability", 0x48),
-    ("attributes.hidden.ambition", 0x49),
-    ("attributes.hidden.loyalty", 0x4A),
-    ("attributes.hidden.pressure", 0x4B),
-    ("attributes.hidden.professionalism", 0x4C),
-    ("attributes.hidden.sportsmanship", 0x4D),
-    ("attributes.hidden.temperament", 0x4E),
-    ("attributes.hidden.controversy", 0x4F),
-];
 
 fn is_valid_player_person_off(off: usize) -> bool {
     (0x280..=0x3D0).contains(&off) && off + 0x64 <= PLAYER_STRUCT_SIZE
@@ -144,20 +136,17 @@ const TAG_PLAYER: u32 = 0x1000_0000;
 const TAG_STAFF: u32 = 0x2000_0000;
 const TAG_CLUB: u32 = 0x3000_0000;
 
-#[derive(Debug, Clone, Copy)]
-enum FieldEncoding {
-    /// Raw u8 value displayed 1:1 (positions, personality, morale, facilities).
-    DirectU8 { max: u8 },
-    /// Encoded u8 attribute: `displayed = (raw + 2) / 5`, inverse `raw = displayed * 5 - 2`.
-    EncodedU8,
-    /// Little-endian u16 (CA, PA, reputations).
-    U16 { max: u16 },
-    /// Little-endian i32 (balance, transfer budget, wage budget).
-    I32,
-    /// Little-endian u32 (contract wage, UID).
-    U32,
-    /// Virtual `age` mapped directly to `dob.year` (`u16` at `person_base + 0x62`): `age = 2026 - dob_year`.
-    AgeFromDobYear,
+/// Returns `true` only when writes are requested AND permitted by the schema's verification tier
+/// (or explicitly opted into for `Experimental` schemas). `Unverified` schemas never allow writes.
+fn effective_read_write(requested_rw: bool, tier: VerificationTier, allow_experimental: bool) -> bool {
+    if !requested_rw {
+        return false;
+    }
+    match tier {
+        VerificationTier::Verified => true,
+        VerificationTier::Experimental => allow_experimental,
+        VerificationTier::Unverified => false,
+    }
 }
 
 /// Compact per-entity live memory pointers (replaces `BTreeMap<FieldPath, LiveAddr>` to save ~600+ MB RAM).
@@ -208,51 +197,59 @@ impl LiveEntityPtrs {
         }
     }
 
-    /// Re-verifies the entity header UID in live FM26 memory and refreshes sub-record pointers
+    /// Re-verifies the entity header UID in live game memory and refreshes sub-record pointers
     /// before any write occurs, preventing writes into freed or reallocated C++ structs.
-    fn verify_and_refresh(self, pid: u32) -> Result<Self, String> {
+    fn verify_and_refresh(self, pid: u32, schema: &GameSchema) -> Result<Self, String> {
         match self {
             Self::Player { uid, ptr, person_off } => {
                 if !valid_ptr(ptr) {
                     return Err("invalid player pointer".into());
                 }
-                let live_uid = read_u32(pid, ptr + 0x294)
+                let live_uid = read_u32(pid, ptr + schema.player_uid_off as u64)
                     .ok_or_else(|| "could not read live player UID".to_owned())?;
                 if live_uid != uid {
                     return Err(format!("player UID mismatch in memory (expected {uid}, got {live_uid})"));
                 }
-                let ca = read_memory(pid, ptr + 0x0264, 2)
+                let ca = read_memory(pid, ptr + schema.player_ca_off as u64, 2)
                     .ok()
                     .and_then(|b| b.try_into().ok().map(u16::from_le_bytes))
                     .unwrap_or(999);
-                let pa = read_memory(pid, ptr + 0x0266, 2)
+                let pa = read_memory(pid, ptr + schema.player_pa_off as u64, 2)
                     .ok()
                     .and_then(|b| b.try_into().ok().map(u16::from_le_bytes))
                     .unwrap_or(999);
                 if ca > 200 || pa > 200 {
                     return Err("player CA/PA header out of range (struct moved or freed)".into());
                 }
-                let live_person_off = read_player_person_off(pid, ptr).unwrap_or(person_off);
-                if !is_valid_player_person_off(live_person_off) {
-                    return Err("player Person base offset invalid in memory".into());
-                }
-                // Guard: verify `person_base + 0x48` is NOT a pointer before allowing hidden attr writes.
-                if let Some(hidden_q) = read_u64(pid, ptr + live_person_off as u64 + 0x48) {
-                    if looks_like_ptr_u64(hidden_q) {
-                        return Err("player Person hidden block points to heap address (layout mismatch)".into());
+                if schema.player_uses_vbptr {
+                    let live_person_off = read_player_person_off(pid, ptr).unwrap_or(person_off);
+                    if !is_valid_player_person_off(live_person_off) {
+                        return Err("player Person base offset invalid in memory".into());
                     }
+                    // Guard: verify `person_base + 0x48` is NOT a pointer before allowing hidden attr writes.
+                    if let Some(hidden_q) = read_u64(pid, ptr + live_person_off as u64 + 0x48) {
+                        if looks_like_ptr_u64(hidden_q) {
+                            return Err("player Person hidden block points to heap address (layout mismatch)".into());
+                        }
+                    }
+                    Ok(Self::Player {
+                        uid,
+                        ptr,
+                        person_off: live_person_off,
+                    })
+                } else {
+                    Ok(Self::Player {
+                        uid,
+                        ptr,
+                        person_off: 0,
+                    })
                 }
-                Ok(Self::Player {
-                    uid,
-                    ptr,
-                    person_off: live_person_off,
-                })
             }
             Self::Staff { uid, ptr } => {
                 if !valid_ptr(ptr) {
                     return Err("invalid staff pointer".into());
                 }
-                let live_uid = read_u32(pid, ptr + 0x10C)
+                let live_uid = read_u32(pid, ptr + schema.staff_uid_off as u64)
                     .ok_or_else(|| "could not read live staff UID".to_owned())?;
                 if live_uid != uid {
                     return Err(format!("staff UID mismatch in memory (expected {uid}, got {live_uid})"));
@@ -310,56 +307,89 @@ impl LiveEntityPtrs {
         }
     }
 
-    fn resolve(self, field: &str) -> Option<LiveAddr> {
+    fn resolve(self, field: &str, schema: &GameSchema) -> Option<LiveAddr> {
         match self {
             Self::Player { ptr, person_off, .. } => {
-                if is_valid_player_person_off(person_off) {
-                    let pbase = ptr + person_off as u64;
-                    if let Some(&(_, rel)) = PLAYER_PERSON_HIDDEN_OFFSETS.iter().find(|&&(k, _)| k == field) {
+                if schema.player_uses_vbptr {
+                    if is_valid_player_person_off(person_off) {
+                        let pbase = ptr + person_off as u64;
+                        if let Some(&(_, rel)) = schema.player_person_hidden_offsets.iter().find(|&&(k, _)| k == field) {
+                            return Some(LiveAddr {
+                                address: pbase + rel as u64,
+                                encoding: FieldEncoding::DirectU8 { max: 20 },
+                            });
+                        }
+                        match field {
+                            "dob.day" => {
+                                return Some(LiveAddr {
+                                    address: pbase + 0x60,
+                                    encoding: FieldEncoding::U16 { max: 366 },
+                                });
+                            }
+                            "dob.year" => {
+                                return Some(LiveAddr {
+                                    address: pbase + 0x62,
+                                    encoding: FieldEncoding::U16 { max: schema.age_reference_year.saturating_sub(11) },
+                                });
+                            }
+                            "age" => {
+                                return Some(LiveAddr {
+                                    address: pbase + 0x62,
+                                    encoding: FieldEncoding::AgeFromDobYear,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                } else {
+                    if let Some(&(_, off)) = schema.player_person_hidden_offsets.iter().find(|&&(k, _)| k == field) {
                         return Some(LiveAddr {
-                            address: pbase + rel as u64,
+                            address: ptr + off as u64,
                             encoding: FieldEncoding::DirectU8 { max: 20 },
                         });
                     }
-                    match field {
-                        "dob.day" => {
-                            return Some(LiveAddr {
-                                address: pbase + 0x60,
-                                encoding: FieldEncoding::U16 { max: 366 },
-                            });
+                    if let Some(dob_off) = schema.player_flat_dob_off {
+                        match field {
+                            "dob.day" => {
+                                return Some(LiveAddr {
+                                    address: ptr + dob_off as u64,
+                                    encoding: FieldEncoding::U16 { max: 366 },
+                                });
+                            }
+                            "dob.year" => {
+                                return Some(LiveAddr {
+                                    address: ptr + dob_off as u64 + 2,
+                                    encoding: FieldEncoding::U16 { max: schema.age_reference_year.saturating_sub(11) },
+                                });
+                            }
+                            "age" => {
+                                return Some(LiveAddr {
+                                    address: ptr + dob_off as u64 + 2,
+                                    encoding: FieldEncoding::AgeFromDobYear,
+                                });
+                            }
+                            _ => {}
                         }
-                        "dob.year" => {
-                            return Some(LiveAddr {
-                                address: pbase + 0x62,
-                                encoding: FieldEncoding::U16 { max: 2015 },
-                            });
-                        }
-                        "age" => {
-                            return Some(LiveAddr {
-                                address: pbase + 0x62,
-                                encoding: FieldEncoding::AgeFromDobYear,
-                            });
-                        }
-                        _ => {}
                     }
                 }
-                if let Some(&(_, off, enc)) = PLAYER_ATTR_OFFSETS.iter().find(|&&(k, _, _)| k == field) {
+                if let Some(&(_, off, enc)) = schema.player_attr_offsets.iter().find(|&&(k, _, _)| k == field) {
                     return Some(LiveAddr { address: ptr + off as u64, encoding: enc });
                 }
                 None
             }
             Self::Staff { ptr, .. } => {
-                if let Some(&(_, off, enc)) = STAFF_ATTR_OFFSETS.iter().find(|&&(k, _, _)| k == field) {
+                if let Some(&(_, off, enc)) = schema.staff_attr_offsets.iter().find(|&&(k, _, _)| k == field) {
                     return Some(LiveAddr { address: ptr + off as u64, encoding: enc });
                 }
                 None
             }
             Self::Club { info_ptr, fin_ptr, bgt_ptr, stadium_ptr, .. } => {
+                let fac = schema.club_facilities;
                 match field {
-                    "facilities.youth" if valid_ptr(info_ptr) => Some(LiveAddr { address: info_ptr + 0x118, encoding: FieldEncoding::DirectU8 { max: 20 } }),
-                    "facilities.training" if valid_ptr(info_ptr) => Some(LiveAddr { address: info_ptr + 0x123, encoding: FieldEncoding::DirectU8 { max: 20 } }),
-                    "facilities.medical" if valid_ptr(info_ptr) => Some(LiveAddr { address: info_ptr + 0x124, encoding: FieldEncoding::DirectU8 { max: 20 } }),
-                    "facilities.recruitment" if valid_ptr(info_ptr) => Some(LiveAddr { address: info_ptr + 0x125, encoding: FieldEncoding::DirectU8 { max: 20 } }),
+                    "facilities.youth" if valid_ptr(info_ptr) => Some(LiveAddr { address: info_ptr + fac.youth as u64, encoding: FieldEncoding::DirectU8 { max: 20 } }),
+                    "facilities.training" if valid_ptr(info_ptr) => Some(LiveAddr { address: info_ptr + fac.training as u64, encoding: FieldEncoding::DirectU8 { max: 20 } }),
+                    "facilities.medical" if valid_ptr(info_ptr) => Some(LiveAddr { address: info_ptr + fac.medical as u64, encoding: FieldEncoding::DirectU8 { max: 20 } }),
+                    "facilities.recruitment" if valid_ptr(info_ptr) => Some(LiveAddr { address: info_ptr + fac.recruitment as u64, encoding: FieldEncoding::DirectU8 { max: 20 } }),
                     "finances.balance" if valid_ptr(fin_ptr) => Some(LiveAddr { address: fin_ptr + 0x14, encoding: FieldEncoding::I32 }),
                     "finances.transfer_budget" if valid_ptr(bgt_ptr) => Some(LiveAddr { address: bgt_ptr + 0x04, encoding: FieldEncoding::I32 }),
                     "finances.transfer_remaining" if valid_ptr(bgt_ptr) => Some(LiveAddr { address: bgt_ptr + 0x08, encoding: FieldEncoding::I32 }),
@@ -389,7 +419,7 @@ impl LiveAddr {
         }
     }
 
-    fn decode(&self, bytes: &[u8]) -> Option<FieldValue> {
+    fn decode(&self, bytes: &[u8], age_ref_year: u16) -> Option<FieldValue> {
         match self.encoding {
             FieldEncoding::DirectU8 { .. } => Some(FieldValue::U8(*bytes.first()?)),
             FieldEncoding::EncodedU8 => Some(FieldValue::U8((*bytes.first()? as u16 + 2) as u8 / 5)),
@@ -399,7 +429,7 @@ impl LiveAddr {
             FieldEncoding::AgeFromDobYear => {
                 let yr = u16::from_le_bytes(bytes.get(..2)?.try_into().ok()?);
                 if (1950..=2020).contains(&yr) {
-                    Some(FieldValue::U8(2026u16.saturating_sub(yr).clamp(14, 60) as u8))
+                    Some(FieldValue::U8(age_ref_year.saturating_sub(yr).clamp(14, 60) as u8))
                 } else {
                     None
                 }
@@ -413,7 +443,7 @@ impl LiveAddr {
         }
     }
 
-    fn encode(&self, value: &FieldValue) -> Result<Vec<u8>, BackendError> {
+    fn encode(&self, value: &FieldValue, age_ref_year: u16) -> Result<Vec<u8>, BackendError> {
         let num = value
             .as_f64()
             .ok_or_else(|| BackendError::Other("expected numeric value".into()))?;
@@ -432,7 +462,7 @@ impl LiveAddr {
             }
             FieldEncoding::AgeFromDobYear => {
                 let age = num.round().clamp(14.0, 60.0) as u16;
-                let yr = 2026u16.saturating_sub(age).clamp(1950, 2015);
+                let yr = age_ref_year.saturating_sub(age).clamp(1950, age_ref_year.saturating_sub(11));
                 yr.to_le_bytes().to_vec()
             }
             FieldEncoding::I32 => {
@@ -466,6 +496,7 @@ pub struct Fm26LiveBackend {
     candidate: ProcessCandidate,
     base: u64,
     mode: BackendMode,
+    pub schema: &'static GameSchema,
     cache: RwLock<LiveCache>,
     diagnostics: Vec<Diagnostic>,
     log: Option<DiagLog>,
@@ -474,132 +505,6 @@ pub struct Fm26LiveBackend {
     save_pause_logged: AtomicBool,
     save_cooldown_until_ms: std::sync::atomic::AtomicU64,
 }
-
-const PLAYER_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
-    // Technical
-    ("attributes.technical.crossing", 0x015F, FieldEncoding::EncodedU8),
-    ("attributes.technical.dribbling", 0x0160, FieldEncoding::EncodedU8),
-    ("attributes.technical.finishing", 0x0161, FieldEncoding::EncodedU8),
-    ("attributes.technical.heading", 0x0162, FieldEncoding::EncodedU8),
-    ("attributes.technical.long_shots", 0x0163, FieldEncoding::EncodedU8),
-    ("attributes.technical.marking", 0x0164, FieldEncoding::EncodedU8),
-    ("attributes.technical.passing", 0x0166, FieldEncoding::EncodedU8),
-    ("attributes.technical.tackling", 0x0168, FieldEncoding::EncodedU8),
-    ("attributes.technical.first_touch", 0x0175, FieldEncoding::EncodedU8),
-    ("attributes.technical.technique", 0x0176, FieldEncoding::EncodedU8),
-    ("attributes.technical.corners", 0x017A, FieldEncoding::EncodedU8),
-    ("attributes.technical.long_throws", 0x017D, FieldEncoding::EncodedU8),
-    ("attributes.technical.free_kicks", 0x0182, FieldEncoding::EncodedU8),
-    ("attributes.technical.penalty_taking", 0x0167, FieldEncoding::EncodedU8),
-    ("attributes.technical.versatility", 0x0190, FieldEncoding::EncodedU8),
-    // Mental
-    ("attributes.mental.off_the_ball", 0x0165, FieldEncoding::EncodedU8),
-    ("attributes.mental.vision", 0x0169, FieldEncoding::EncodedU8),
-    ("attributes.mental.anticipation", 0x0170, FieldEncoding::EncodedU8),
-    ("attributes.mental.decisions", 0x0171, FieldEncoding::EncodedU8),
-    ("attributes.mental.positioning", 0x0173, FieldEncoding::EncodedU8),
-    ("attributes.mental.flair", 0x0179, FieldEncoding::EncodedU8),
-    ("attributes.mental.teamwork", 0x017B, FieldEncoding::EncodedU8),
-    ("attributes.mental.work_rate", 0x017C, FieldEncoding::EncodedU8),
-    ("attributes.mental.leadership", 0x0187, FieldEncoding::EncodedU8),
-    ("attributes.mental.bravery", 0x018A, FieldEncoding::EncodedU8),
-    ("attributes.mental.aggression", 0x018C, FieldEncoding::EncodedU8),
-    ("attributes.mental.determination", 0x0192, FieldEncoding::EncodedU8),
-    ("attributes.mental.composure", 0x0193, FieldEncoding::EncodedU8),
-    ("attributes.mental.concentration", 0x0194, FieldEncoding::EncodedU8),
-    // Physical
-    ("attributes.physical.acceleration", 0x0181, FieldEncoding::EncodedU8),
-    ("attributes.physical.strength", 0x0183, FieldEncoding::EncodedU8),
-    ("attributes.physical.stamina", 0x0184, FieldEncoding::EncodedU8),
-    ("attributes.physical.pace", 0x0185, FieldEncoding::EncodedU8),
-    ("attributes.physical.jumping_reach", 0x0186, FieldEncoding::EncodedU8),
-    ("attributes.physical.balance", 0x0189, FieldEncoding::EncodedU8),
-    ("attributes.physical.agility", 0x018D, FieldEncoding::EncodedU8),
-    ("attributes.physical.natural_fitness", 0x0191, FieldEncoding::EncodedU8),
-    // Goalkeeping
-    ("attributes.goalkeeping.handling", 0x016A, FieldEncoding::EncodedU8),
-    ("attributes.goalkeeping.aerial_reach", 0x016B, FieldEncoding::EncodedU8),
-    ("attributes.goalkeeping.command_of_area", 0x016C, FieldEncoding::EncodedU8),
-    ("attributes.goalkeeping.communication", 0x016D, FieldEncoding::EncodedU8),
-    ("attributes.goalkeeping.kicking", 0x016E, FieldEncoding::EncodedU8),
-    ("attributes.goalkeeping.throwing", 0x016F, FieldEncoding::EncodedU8),
-    ("attributes.goalkeeping.one_on_ones", 0x0172, FieldEncoding::EncodedU8),
-    ("attributes.goalkeeping.reflexes", 0x0174, FieldEncoding::EncodedU8),
-    ("attributes.goalkeeping.eccentricity", 0x017E, FieldEncoding::EncodedU8),
-    ("attributes.goalkeeping.rushing_out", 0x017F, FieldEncoding::EncodedU8),
-    ("attributes.goalkeeping.punching", 0x0180, FieldEncoding::EncodedU8),
-    // Footedness
-    ("footedness.left", 0x0177, FieldEncoding::EncodedU8),
-    ("footedness.right", 0x0178, FieldEncoding::EncodedU8),
-    // Positions (direct 1..20)
-    ("position.goalkeeper", 0x0150, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.left_back", 0x0152, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.centre_back", 0x0153, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.right_back", 0x0154, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.defensive_midfield", 0x0155, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.left_midfield", 0x0156, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.central_midfield", 0x0157, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.right_midfield", 0x0158, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.attacking_midfield_left", 0x0159, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.attacking_midfield_centre", 0x015A, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.attacking_midfield_right", 0x015B, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.striker", 0x015C, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.wing_back_left", 0x015D, FieldEncoding::DirectU8 { max: 20 }),
-    ("position.wing_back_right", 0x015E, FieldEncoding::DirectU8 { max: 20 }),
-    // Core ability & morale (FM26 morale is 1..20 direct)
-    ("attributes.ca", 0x0264, FieldEncoding::U16 { max: 200 }),
-    ("attributes.pa", 0x0266, FieldEncoding::U16 { max: 200 }),
-    ("condition.morale", 0x026C, FieldEncoding::DirectU8 { max: 20 }),
-    ("contract.wage", 0x0248, FieldEncoding::U32),
-    ("reputation.home", 0x025E, FieldEncoding::U16 { max: 10_000 }),
-    ("reputation", 0x0260, FieldEncoding::U16 { max: 10_000 }),
-    ("reputation.world", 0x0262, FieldEncoding::U16 { max: 10_000 }),
-    // Hidden (direct player struct, verified FM26 26.3.2)
-    ("attributes.hidden.injury_proneness", 0x018F, FieldEncoding::EncodedU8),
-    // Identity / Career (Person subobject fields such as hidden/dob resolved dynamically via vbptr)
-    ("height", 0x022E, FieldEncoding::U16 { max: 250 }),
-];
-
-const STAFF_ATTR_OFFSETS: &[(&str, usize, FieldEncoding)] = &[
-    // Coaching (verified FM26 26.3.2 offsets from barak14/fm-editor src/fields/fm26/staff.rs)
-    ("attributes.goalkeeping_coaching", 0x02B, FieldEncoding::EncodedU8),
-    ("attributes.coaching", 0x032, FieldEncoding::EncodedU8), // FM26 Attacking coaching
-    ("attributes.defending_coaching", 0x033, FieldEncoding::EncodedU8),
-    ("attributes.fitness_coaching", 0x034, FieldEncoding::EncodedU8),
-    ("attributes.possession_coaching", 0x035, FieldEncoding::EncodedU8),
-    ("attributes.technical_coaching", 0x036, FieldEncoding::EncodedU8),
-    ("attributes.tactical", 0x037, FieldEncoding::EncodedU8),
-    ("attributes.set_pieces_coaching", 0x043, FieldEncoding::EncodedU8),
-    ("attributes.working_with_youngsters", 0x01C, FieldEncoding::DirectU8 { max: 20 }),
-    // Mental
-    ("attributes.discipline", 0x014, FieldEncoding::DirectU8 { max: 20 }), // FM26 Authority
-    ("attributes.determination", 0x01D, FieldEncoding::EncodedU8),
-    ("attributes.man_management", 0x02E, FieldEncoding::EncodedU8),
-    ("attributes.motivating", 0x02F, FieldEncoding::EncodedU8),
-    // Knowledge
-    ("attributes.judging_ability", 0x02C, FieldEncoding::EncodedU8),
-    ("attributes.judging_potential", 0x02D, FieldEncoding::EncodedU8),
-    ("attributes.tactical_knowledge", 0x031, FieldEncoding::EncodedU8),
-    ("attributes.data_analysis", 0x03C, FieldEncoding::EncodedU8),
-    ("attributes.negotiating", 0x041, FieldEncoding::EncodedU8),
-    ("attributes.judging_staff", 0x042, FieldEncoding::EncodedU8),
-    // Medical
-    ("attributes.physiotherapy", 0x030, FieldEncoding::EncodedU8),
-    ("attributes.sports_science", 0x03F, FieldEncoding::EncodedU8),
-    // Personality / Hidden
-    ("attributes.adaptability", 0x170, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.ambition", 0x171, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.loyalty", 0x172, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.pressure", 0x173, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.professionalism", 0x174, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.sportsmanship", 0x175, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.temperament", 0x176, FieldEncoding::DirectU8 { max: 20 }),
-    ("attributes.hidden.controversy", 0x177, FieldEncoding::DirectU8 { max: 20 }),
-    // Ability & Reputation
-    ("attributes.ca", 0x0DA, FieldEncoding::U16 { max: 200 }),
-    ("attributes.pa", 0x0DC, FieldEncoding::U16 { max: 200 }),
-    ("reputation", 0x0D6, FieldEncoding::U16 { max: 10_000 }),
-];
 
 fn valid_ptr(p: u64) -> bool {
     (0x1_0000..0x7FFF_FFFF_FFFF).contains(&p)
@@ -685,7 +590,12 @@ fn read_array_ptrs(pid: u32, base: u64, rva_data: u64, rva_end: u64) -> anyhow::
         .collect())
 }
 
-fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(LiveCache, Vec<Diagnostic>)> {
+fn load_live_cache(
+    pid: u32,
+    base: u64,
+    read_write: bool,
+    schema: &GameSchema,
+) -> anyhow::Result<(LiveCache, Vec<Diagnostic>)> {
     let mut name_memo: HashMap<u64, String> = HashMap::with_capacity(16_384);
     let mut comp_name_memo: HashMap<u64, String> = HashMap::with_capacity(2_048);
     let mut club_name_by_ptr: HashMap<u64, String> = HashMap::with_capacity(8_192);
@@ -722,12 +632,12 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
     let mut player_vbptr_cache: HashMap<u64, usize> = HashMap::with_capacity(8);
 
     // 1. Load Clubs (so we can map club pointers to names cleanly).
-    let club_ptrs = read_array_ptrs(pid, base, RVA_CLUBS_DATA, RVA_CLUBS_END)?;
+    let club_ptrs = read_array_ptrs(pid, base, schema.rva_clubs_data, schema.rva_clubs_end)?;
     for (idx, ptr) in club_ptrs.iter().copied().enumerate() {
         if !valid_ptr(ptr) {
             continue;
         }
-        let Ok(buf) = read_memory(pid, ptr, CLUB_READ_SIZE) else { continue };
+        let Ok(buf) = read_memory(pid, ptr, schema.club_read_size) else { continue };
         let name = read_fm_string(pid, slice_u64(&buf, 0xC0), &mut name_memo)
             .or_else(|| read_fm_string(pid, slice_u64(&buf, 0xC8), &mut name_memo));
         let Some(name) = name else { continue };
@@ -767,12 +677,14 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
 
         let info_ptr = slice_u64(&buf, 0x100);
         if valid_ptr(info_ptr) {
-            if let Ok(ibuf) = read_memory(pid, info_ptr, 0x128) {
+            let fac = schema.club_facilities;
+            let info_read_len = fac.youth.max(fac.training).max(fac.medical).max(fac.recruitment) + 4;
+            if let Ok(ibuf) = read_memory(pid, info_ptr, info_read_len) {
                 for (key, off) in [
-                    ("facilities.youth", 0x118usize),
-                    ("facilities.training", 0x123),
-                    ("facilities.medical", 0x124),
-                    ("facilities.recruitment", 0x125),
+                    ("facilities.youth", fac.youth),
+                    ("facilities.training", fac.training),
+                    ("facilities.medical", fac.medical),
+                    ("facilities.recruitment", fac.recruitment),
                 ] {
                     if let Some(&v) = ibuf.get(off) {
                         if (1..=20).contains(&v) {
@@ -830,15 +742,15 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
     }
 
     // 2. Load Players.
-    let player_ptrs = read_array_ptrs(pid, base, RVA_PLAYERS_DATA, RVA_PLAYERS_END)?;
+    let player_ptrs = read_array_ptrs(pid, base, schema.rva_players_data, schema.rva_players_end)?;
     let mut team_club_memo: HashMap<u64, (String, String)> = HashMap::with_capacity(8_192);
     for (idx, ptr) in player_ptrs.iter().copied().enumerate() {
         if !valid_ptr(ptr) {
             continue;
         }
-        let Ok(buf) = read_memory(pid, ptr, PLAYER_STRUCT_SIZE) else { continue };
-        let ca = slice_u16(&buf, 0x0264);
-        let pa = slice_u16(&buf, 0x0266);
+        let Ok(buf) = read_memory(pid, ptr, schema.player_struct_size) else { continue };
+        let ca = slice_u16(&buf, schema.player_ca_off);
+        let pa = slice_u16(&buf, schema.player_pa_off);
         if ca > 200 || pa > 200 || (ca == 0 && pa == 0) {
             continue;
         }
@@ -901,7 +813,7 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
             format!("{base_name} ({club_name})")
         };
 
-        let puid = slice_u32(&buf, 0x294);
+        let puid = slice_u32(&buf, schema.player_uid_off);
         let id = EntityId(TAG_PLAYER | (idx as u32));
         let mut fields = BTreeMap::new();
         fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(puid)));
@@ -911,39 +823,73 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         if !league_name.is_empty() {
             fields.insert(FieldPath::from_static("league"), FieldValue::String(league_name));
         }
-        // Live nationality: person_base+0x40 (0x3E8 in 26.3.2, 0x2F0 in 26.10) -> nation_ptr+0x18 -> FmString
-        let nation_ptr = slice_u64(&buf, person_off + 0x40);
-        if valid_ptr(nation_ptr) {
-            if let Some(nname) = read_u64(pid, nation_ptr + 0x18).and_then(|sp| read_fm_string(pid, sp, &mut name_memo)) {
-                fields.insert(FieldPath::from_static("nationality"), FieldValue::String(nname));
-            }
-        }
-        // Hidden attributes: person_base+0x48..0x4F (verified scalar 1..20 bytes; never touch vector ptr at 0x2F8!)
-        if person_off + 0x50 <= buf.len() && !looks_like_ptr_u64(slice_u64(&buf, person_off + 0x48)) {
-            let all_scalar = PLAYER_PERSON_HIDDEN_OFFSETS
-                .iter()
-                .all(|&(_, rel)| buf[person_off + rel] <= 20);
-            if all_scalar {
-                for &(key, rel) in PLAYER_PERSON_HIDDEN_OFFSETS {
-                    fields.insert(FieldPath::from_static(key), FieldValue::U8(buf[person_off + rel]));
+        if schema.player_uses_vbptr {
+            // Live nationality: person_base+0x40 -> nation_ptr+0x18 -> FmString
+            if person_off + 0x48 <= buf.len() {
+                let nation_ptr = slice_u64(&buf, person_off + 0x40);
+                if valid_ptr(nation_ptr) {
+                    if let Some(nname) = read_u64(pid, nation_ptr + 0x18).and_then(|sp| read_fm_string(pid, sp, &mut name_memo)) {
+                        fields.insert(FieldPath::from_static("nationality"), FieldValue::String(nname));
+                    }
                 }
             }
-        }
-        // Date of birth: person_base+0x60..0x63 ([u16 day, u16 year]; never touch vector ptr at 0x310!)
-        if person_off + 0x64 <= buf.len() && !looks_like_ptr_u64(slice_u64(&buf, person_off + 0x60)) {
-            let dob_day = slice_u16(&buf, person_off + 0x60);
-            let dob_year = slice_u16(&buf, person_off + 0x62);
-            if (1950..=2020).contains(&dob_year) {
-                if (1..=366).contains(&dob_day) {
-                    fields.insert(FieldPath::from_static("dob.day"), FieldValue::I32(i32::from(dob_day)));
+            // Hidden attributes: person_base+0x48..0x4F
+            if person_off + 0x50 <= buf.len() && !looks_like_ptr_u64(slice_u64(&buf, person_off + 0x48)) {
+                let all_scalar = schema
+                    .player_person_hidden_offsets
+                    .iter()
+                    .all(|&(_, rel)| buf[person_off + rel] <= 20);
+                if all_scalar {
+                    for &(key, rel) in schema.player_person_hidden_offsets {
+                        fields.insert(FieldPath::from_static(key), FieldValue::U8(buf[person_off + rel]));
+                    }
                 }
-                fields.insert(FieldPath::from_static("dob.year"), FieldValue::I32(i32::from(dob_year)));
-                let age = 2026u16.saturating_sub(dob_year).clamp(14, 60) as u8;
-                fields.insert(FieldPath::from_static("age"), FieldValue::U8(age));
+            }
+            // Date of birth: person_base+0x60..0x63
+            if person_off + 0x64 <= buf.len() && !looks_like_ptr_u64(slice_u64(&buf, person_off + 0x60)) {
+                let dob_day = slice_u16(&buf, person_off + 0x60);
+                let dob_year = slice_u16(&buf, person_off + 0x62);
+                if (1950..=2020).contains(&dob_year) {
+                    if (1..=366).contains(&dob_day) {
+                        fields.insert(FieldPath::from_static("dob.day"), FieldValue::I32(i32::from(dob_day)));
+                    }
+                    fields.insert(FieldPath::from_static("dob.year"), FieldValue::I32(i32::from(dob_year)));
+                    let age = schema.age_reference_year.saturating_sub(dob_year).clamp(14, 60) as u8;
+                    fields.insert(FieldPath::from_static("age"), FieldValue::U8(age));
+                }
+            }
+        } else {
+            // Flat FM24 hidden personality block & DOB offsets.
+            if let Some(h_base) = schema.player_flat_hidden_off {
+                if h_base + 8 <= buf.len() && !looks_like_ptr_u64(slice_u64(&buf, h_base)) {
+                    let all_scalar = schema
+                        .player_person_hidden_offsets
+                        .iter()
+                        .all(|&(_, off)| buf.get(off).is_some_and(|&b| b <= 20));
+                    if all_scalar {
+                        for &(key, off) in schema.player_person_hidden_offsets {
+                            fields.insert(FieldPath::from_static(key), FieldValue::U8(buf[off]));
+                        }
+                    }
+                }
+            }
+            if let Some(dob_off) = schema.player_flat_dob_off {
+                if dob_off + 4 <= buf.len() {
+                    let dob_day = slice_u16(&buf, dob_off);
+                    let dob_year = slice_u16(&buf, dob_off + 2);
+                    if (1950..=2020).contains(&dob_year) {
+                        if (1..=366).contains(&dob_day) {
+                            fields.insert(FieldPath::from_static("dob.day"), FieldValue::I32(i32::from(dob_day)));
+                        }
+                        fields.insert(FieldPath::from_static("dob.year"), FieldValue::I32(i32::from(dob_year)));
+                        let age = schema.age_reference_year.saturating_sub(dob_year).clamp(14, 60) as u8;
+                        fields.insert(FieldPath::from_static("age"), FieldValue::U8(age));
+                    }
+                }
             }
         }
 
-        for &(key, off, enc) in PLAYER_ATTR_OFFSETS {
+        for &(key, off, enc) in schema.player_attr_offsets {
             let la = LiveAddr {
                 address: ptr + off as u64,
                 encoding: enc,
@@ -954,17 +900,16 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
                 FieldEncoding::I32 | FieldEncoding::U32 => buf.get(off..off + 4),
             };
             if let Some(s) = slice {
-                if let Some(val) = la.decode(s) {
+                if let Some(val) = la.decode(s, schema.age_reference_year) {
                     fields.insert(FieldPath::from_static(key), val);
                 }
             }
         }
 
-        let puid = slice_u32(&buf, 0x294);
         let pos = players.len();
         by_id.insert(id, pos);
         kind_by_id.insert(id, EntityKind::Player);
-        ptrs_map.insert(id, LiveEntityPtrs::Player { uid: puid, ptr, person_off });
+        ptrs_map.insert(id, LiveEntityPtrs::Player { uid: puid, ptr, person_off: if schema.player_uses_vbptr { person_off } else { 0 } });
         players.push(Entity {
             id,
             kind: EntityKind::Player,
@@ -984,12 +929,12 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
     }
 
     // 3. Load Staff.
-    let staff_ptrs = read_array_ptrs(pid, base, RVA_STAFF_DATA, RVA_STAFF_END)?;
+    let staff_ptrs = read_array_ptrs(pid, base, schema.rva_staff_data, schema.rva_staff_end)?;
     for (idx, ptr) in staff_ptrs.iter().copied().enumerate() {
         if !valid_ptr(ptr) {
             continue;
         }
-        let Ok(buf) = read_memory(pid, ptr, STAFF_STRUCT_SIZE) else { continue };
+        let Ok(buf) = read_memory(pid, ptr, schema.staff_struct_size) else { continue };
         let short_staff_name = {
             let f = read_sub_name(pid, slice_u64(&buf, 0x150), &mut name_memo).unwrap_or_default();
             let l = read_sub_name(pid, slice_u64(&buf, 0x158), &mut name_memo).unwrap_or_default();
@@ -999,7 +944,7 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         let name = short_staff_name.or_else(|| read_fm_string(pid, slice_u64(&buf, 0x140), &mut name_memo));
         let Some(name) = name else { continue };
 
-        let suid = slice_u32(&buf, 0x10C);
+        let suid = slice_u32(&buf, schema.staff_uid_off);
         let id = EntityId(TAG_STAFF | (idx as u32));
         let mut fields = BTreeMap::new();
         fields.insert(FieldPath::from_static("uid"), FieldValue::I64(i64::from(suid)));
@@ -1053,7 +998,7 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
                 }
             }
         }
-        for &(key, off, enc) in STAFF_ATTR_OFFSETS {
+        for &(key, off, enc) in schema.staff_attr_offsets {
             let la = LiveAddr {
                 address: ptr + off as u64,
                 encoding: enc,
@@ -1064,12 +1009,11 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
                 FieldEncoding::I32 | FieldEncoding::U32 => buf.get(off..off + 4),
             };
             if let Some(s) = slice {
-                if let Some(val) = la.decode(s) {
+                if let Some(val) = la.decode(s, schema.age_reference_year) {
                     fields.insert(FieldPath::from_static(key), val);
                 }
             }
         }
-        let suid = slice_u32(&buf, 0x10C);
         let pos = staff.len();
         by_id.insert(id, pos);
         kind_by_id.insert(id, EntityKind::Staff);
@@ -1101,15 +1045,23 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
 
     let mut diags = crate::env_check::diagnostics(Some(pid));
     diags.push(Diagnostic {
-        severity: "info".into(),
+        severity: if schema.tier == VerificationTier::Verified { "info".into() } else { "warning".into() },
         message: format!(
-            "Attached to live FM26 PID {pid} ({} players, {} clubs, {} staff) — mode: {}.",
+            "Attached to live {} [{}] PID {pid} ({} players, {} clubs, {} staff) — mode: {}.",
+            schema.version.short_label(),
+            schema.tier.label(),
             players.len(),
             clubs.len(),
             staff.len(),
             if read_write { "LIVE R/W" } else { "LIVE R/O" }
         ),
-        remediation: None,
+        remediation: (schema.tier != VerificationTier::Verified).then(|| {
+            format!(
+                "{} schema is {}. Read-Only is default; enable Experimental R/W only on a backed-up save.",
+                schema.version.short_label(),
+                schema.tier.label()
+            )
+        }),
     });
 
     drop(name_memo);
@@ -1122,7 +1074,7 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
         libc::malloc_trim(0);
     }
 
-    let clubs_vec_data = read_u64(pid, base + RVA_CLUBS_DATA).unwrap_or(0);
+    let clubs_vec_data = read_u64(pid, base + schema.rva_clubs_data).unwrap_or(0);
 
     Ok((
         LiveCache {
@@ -1141,7 +1093,7 @@ fn load_live_cache(pid: u32, base: u64, read_write: bool) -> anyhow::Result<(Liv
 
 impl Fm26LiveBackend {
     pub fn attach(candidate: ProcessCandidate, read_write: bool) -> anyhow::Result<Self> {
-        Self::attach_with_log(candidate, read_write, None)
+        Self::attach_with_options(candidate, read_write, false, None)
     }
 
     pub fn attach_with_log(
@@ -1149,21 +1101,47 @@ impl Fm26LiveBackend {
         read_write: bool,
         log: Option<DiagLog>,
     ) -> anyhow::Result<Self> {
+        Self::attach_with_options(candidate, read_write, false, log)
+    }
+
+    pub fn attach_with_options(
+        candidate: ProcessCandidate,
+        read_write: bool,
+        allow_experimental_writes: bool,
+        log: Option<DiagLog>,
+    ) -> anyhow::Result<Self> {
+        let game = candidate.game_version.unwrap_or(GameVersion::Fm26);
+        let schema = schema_for(game);
+        let effective_rw = effective_read_write(read_write, schema.tier, allow_experimental_writes);
         let base = candidate
             .module_base
-            .ok_or_else(|| anyhow::anyhow!("game_plugin.dll is not mapped in PID {}", candidate.pid))?;
-        let (cache, diagnostics) = load_live_cache(candidate.pid, base, read_write)?;
+            .ok_or_else(|| anyhow::anyhow!("{} is not mapped in PID {}", game.module_name(), candidate.pid))?;
+        let (cache, diagnostics) = load_live_cache(candidate.pid, base, effective_rw, schema)?;
         anyhow::ensure!(
             !cache.players.is_empty() && !cache.clubs.is_empty(),
-            "FM26 entity arrays returned empty — is a save loaded in the game?"
+            "{} entity arrays returned empty — is a save loaded in the game?",
+            game.short_label()
         );
         if let Some(l) = &log {
+            if read_write && !effective_rw {
+                l.warn(
+                    "Game Link",
+                    format!(
+                        "{} schema is {} — attached in safe READ-ONLY mode.",
+                        game.short_label(),
+                        schema.tier.label()
+                    ),
+                    "Back up your save and enable 'Allow Experimental R/W' on the Dashboard only if you want to test writes.",
+                );
+            }
             l.ok(
                 "Game Link",
                 format!(
-                    "Attached to FM26 PID {} ({}) — {} players, {} clubs, {} staff (base {base:#x})",
+                    "Attached to {} [{}] PID {} ({}) — {} players, {} clubs, {} staff (base {base:#x})",
+                    game.short_label(),
+                    schema.tier.label(),
                     candidate.pid,
-                    if read_write { "LIVE R/W" } else { "LIVE R/O" },
+                    if effective_rw { "LIVE R/W" } else { "LIVE R/O" },
                     cache.players.len(),
                     cache.clubs.len(),
                     cache.staff.len()
@@ -1173,11 +1151,12 @@ impl Fm26LiveBackend {
         Ok(Self {
             candidate,
             base,
-            mode: if read_write {
+            mode: if effective_rw {
                 BackendMode::LiveReadWrite
             } else {
                 BackendMode::LiveReadOnly
             },
+            schema,
             cache: RwLock::new(cache),
             diagnostics,
             log,
@@ -1186,6 +1165,18 @@ impl Fm26LiveBackend {
             save_pause_logged: AtomicBool::new(false),
             save_cooldown_until_ms: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    pub fn game_version(&self) -> GameVersion {
+        self.schema.version
+    }
+
+    pub fn verification_tier(&self) -> VerificationTier {
+        self.schema.tier
+    }
+
+    pub fn age_reference_year(&self) -> u16 {
+        self.schema.age_reference_year
     }
 
     /// Returns `true` when FM26 currently has a save/temp descriptor open for write OR is within
@@ -1207,16 +1198,16 @@ impl Fm26LiveBackend {
     /// Checks whether FM26 still has its entity vectors mapped at the expected base and hasn't
     /// exited to the main menu or reloaded another save.
     fn check_tables_alive(&self, expected_clubs_data: u64) -> Result<(), &'static str> {
-        let Ok(phdr) = read_memory(self.candidate.pid, self.base + RVA_PLAYERS_DATA, 16) else {
-            return Err("FM26 process memory unreadable (game closed?)");
+        let Ok(phdr) = read_memory(self.candidate.pid, self.base + self.schema.rva_players_data, 16) else {
+            return Err("Game process memory unreadable (game closed?)");
         };
         let p_data = slice_u64(&phdr, 0);
         let p_end = slice_u64(&phdr, 8);
         if !valid_ptr(p_data) || !valid_ptr(p_end) || p_end <= p_data {
-            return Err("FM26 player table unloaded (returned to main menu or loading save)");
+            return Err("Player table unloaded (returned to main menu or loading save)");
         }
-        let Ok(chdr) = read_memory(self.candidate.pid, self.base + RVA_CLUBS_DATA, 16) else {
-            return Err("FM26 club table unreadable");
+        let Ok(chdr) = read_memory(self.candidate.pid, self.base + self.schema.rva_clubs_data, 16) else {
+            return Err("Club table unreadable");
         };
         let c_data = slice_u64(&chdr, 0);
         let c_end = slice_u64(&chdr, 8);
@@ -1324,15 +1315,17 @@ impl GameBackend for Fm26LiveBackend {
             *cache.ptrs.get(&id).ok_or(BackendError::NotFound(id))?
         };
         let eptrs = cached_ptrs
-            .verify_and_refresh(self.candidate.pid)
+            .verify_and_refresh(self.candidate.pid, self.schema)
             .map_err(BackendError::Other)?;
         let mut out = BTreeMap::new();
         for fp in fields {
-            let la = eptrs.resolve(fp.as_str()).ok_or_else(|| BackendError::FieldNotFound(fp.clone()))?;
+            let la = eptrs
+                .resolve(fp.as_str(), self.schema)
+                .ok_or_else(|| BackendError::FieldNotFound(fp.clone()))?;
             let bytes = read_memory(self.candidate.pid, la.address, la.byte_len())
                 .map_err(|e| BackendError::Other(e.to_string()))?;
             let val = la
-                .decode(&bytes)
+                .decode(&bytes, self.schema.age_reference_year)
                 .ok_or_else(|| BackendError::InvalidValue(fp.clone()))?;
             out.insert(fp.clone(), val);
         }
@@ -1412,7 +1405,7 @@ impl GameBackend for Fm26LiveBackend {
         let mut staged: Vec<(EntityId, FieldPath, LiveAddr, Vec<u8>, Vec<u8>, FieldValue)> = Vec::new();
         let mut refreshed_ptrs: Vec<(EntityId, LiveEntityPtrs)> = Vec::new();
         for (id, cached_ptrs, expected, updated) in snapshot {
-            let eptrs = match cached_ptrs.verify_and_refresh(self.candidate.pid) {
+            let eptrs = match cached_ptrs.verify_and_refresh(self.candidate.pid, self.schema) {
                 Ok(verified) => {
                     refreshed_ptrs.push((id, verified));
                     verified
@@ -1452,7 +1445,7 @@ impl GameBackend for Fm26LiveBackend {
             };
             let mut field_buf = [0u8; 8];
             for (fp, new_val) in updated {
-                let la = eptrs.resolve(fp.as_str()).ok_or_else(|| BackendError::FieldNotFound(fp.clone()))?;
+                let la = eptrs.resolve(fp.as_str(), self.schema).ok_or_else(|| BackendError::FieldNotFound(fp.clone()))?;
                 let len = la.byte_len();
                 let live_bytes: Vec<u8> = if let (Some(buf), Some(off)) = (
                     main_slice,
@@ -1474,16 +1467,18 @@ impl GameBackend for Fm26LiveBackend {
                         .map_err(|e| BackendError::Other(e.to_string()))?
                 };
                 let live_val = la
-                    .decode(&live_bytes)
+                    .decode(&live_bytes, self.schema.age_reference_year)
                     .ok_or_else(|| BackendError::InvalidValue(fp.clone()))?;
                 if let Some(exp) = expected.get(fp) {
                     if &live_val != exp {
                         return Err(BackendError::VerificationFailed(fp.clone()));
                     }
                 }
-                let new_bytes = la.encode(new_val)?;
+                let new_bytes = la.encode(new_val, self.schema.age_reference_year)?;
                 if new_bytes != live_bytes {
-                    let decoded_after = la.decode(&new_bytes).unwrap_or_else(|| new_val.clone());
+                    let decoded_after = la
+                        .decode(&new_bytes, self.schema.age_reference_year)
+                        .unwrap_or_else(|| new_val.clone());
                     staged.push((id, fp.clone(), la, live_bytes, new_bytes, decoded_after));
                 }
             }
@@ -1598,7 +1593,7 @@ impl GameBackend for Fm26LiveBackend {
 
         for (id, cached_ptrs, erules) in ptrs_snapshot {
             // Mandatory live UID & sub-pointer check BEFORE touching any bytes in game memory!
-            let eptrs = match cached_ptrs.verify_and_refresh(self.candidate.pid) {
+            let eptrs = match cached_ptrs.verify_and_refresh(self.candidate.pid, self.schema) {
                 Ok(p) => {
                     refreshed_ptrs.push((id, p));
                     p
@@ -1634,13 +1629,13 @@ impl GameBackend for Fm26LiveBackend {
                 if rule.uid != Some(live_uid_i64) {
                     continue;
                 }
-                let Some(la) = eptrs.resolve(rule.field.as_str()) else {
+                let Some(la) = eptrs.resolve(rule.field.as_str(), self.schema) else {
                     continue;
                 };
                 if !valid_ptr(la.address) {
                     continue;
                 }
-                let Ok(new_bytes) = la.encode(&rule.value) else {
+                let Ok(new_bytes) = la.encode(&rule.value, self.schema.age_reference_year) else {
                     continue;
                 };
                 let len = la.byte_len();
@@ -1658,7 +1653,7 @@ impl GameBackend for Fm26LiveBackend {
                     b
                 };
 
-                let decoded_live = la.decode(&live_bytes);
+                let decoded_live = la.decode(&live_bytes, self.schema.age_reference_year);
                 let needs_write = match la.encoding {
                     FieldEncoding::EncodedU8 => {
                         decoded_live.as_ref() != Some(&rule.value)
@@ -1668,7 +1663,9 @@ impl GameBackend for Fm26LiveBackend {
                 };
 
                 if needs_write && write_memory(self.candidate.pid, addr, &new_bytes).is_ok() {
-                    let decoded_after = la.decode(&new_bytes).unwrap_or_else(|| rule.value.clone());
+                    let decoded_after = la
+                        .decode(&new_bytes, self.schema.age_reference_year)
+                        .unwrap_or_else(|| rule.value.clone());
                     cache_updates.push((id, rule.field.clone(), decoded_after));
                     entity_restored = true;
                 }
@@ -1700,6 +1697,7 @@ mod tests {
 
     #[test]
     fn player_person_offsets_map_to_verified_26_3_2_person_subobject() {
+        let schema = schema_for(GameVersion::Fm26);
         let base_ptr = 0x7000_1000_0000u64;
         let p = LiveEntityPtrs::Player {
             uid: 123456,
@@ -1708,34 +1706,50 @@ mod tests {
         };
 
         // Never collide with 0x2F8..0x2FF (vector*) or 0x310..0x312 (u16 vector*) or 0x348 (Date)
-        let adap = p.resolve("attributes.hidden.adaptability").expect("hidden.adaptability");
+        let adap = p.resolve("attributes.hidden.adaptability", schema).expect("hidden.adaptability");
         assert_eq!(adap.address, base_ptr + 0x3F0);
-        let cont = p.resolve("attributes.hidden.controversy").expect("hidden.controversy");
+        let cont = p.resolve("attributes.hidden.controversy", schema).expect("hidden.controversy");
         assert_eq!(cont.address, base_ptr + 0x3F7);
-        let dob_day = p.resolve("dob.day").expect("dob.day");
+        let dob_day = p.resolve("dob.day", schema).expect("dob.day");
         assert_eq!(dob_day.address, base_ptr + 0x408);
-        let dob_yr = p.resolve("dob.year").expect("dob.year");
+        let dob_yr = p.resolve("dob.year", schema).expect("dob.year");
         assert_eq!(dob_yr.address, base_ptr + 0x40A);
-        let age = p.resolve("age").expect("age");
+        let age = p.resolve("age", schema).expect("age");
         assert_eq!(age.address, base_ptr + 0x40A);
-        assert_eq!(age.decode(&1999u16.to_le_bytes()), Some(FieldValue::U8(27)));
-        let wage = p.resolve("contract.wage").expect("contract.wage");
+        assert_eq!(age.decode(&1999u16.to_le_bytes(), schema.age_reference_year), Some(FieldValue::U8(27)));
+        let wage = p.resolve("contract.wage", schema).expect("contract.wage");
         assert_eq!(wage.address, base_ptr + 0x0248);
-        assert_eq!(p.resolve("attributes.hidden.injury_proneness").unwrap().address, base_ptr + 0x018F);
-        assert_eq!(p.resolve("reputation.home").unwrap().address, base_ptr + 0x025E);
-        assert_eq!(p.resolve("reputation.world").unwrap().address, base_ptr + 0x0262);
+        assert_eq!(p.resolve("attributes.hidden.injury_proneness", schema).unwrap().address, base_ptr + 0x018F);
+        assert_eq!(p.resolve("reputation.home", schema).unwrap().address, base_ptr + 0x025E);
+        assert_eq!(p.resolve("reputation.world", schema).unwrap().address, base_ptr + 0x0262);
 
         // Unverified / unsafe pointer-container fields stay strictly disabled in live writes
-        assert!(p.resolve("traits_mask").is_none());
-        assert!(p.resolve("contract.expiry_year").is_none());
-        assert!(p.resolve("contract.years_remaining").is_none());
-        assert!(p.resolve("contract.signed_year").is_none());
-        assert!(p.resolve("contract.squad_status").is_none());
+        assert!(p.resolve("traits_mask", schema).is_none());
+        assert!(p.resolve("contract.expiry_year", schema).is_none());
+        assert!(p.resolve("contract.years_remaining", schema).is_none());
+        assert!(p.resolve("contract.signed_year", schema).is_none());
+        assert!(p.resolve("contract.squad_status", schema).is_none());
 
         assert!(is_valid_player_person_off(0x3A8));
         assert!(is_valid_player_person_off(0x2B0));
         assert!(!is_valid_player_person_off(0x3E0));
         assert!(!is_valid_player_person_off(0x100));
+
+        // Experimental safety gate: FM24/FM27 stay Read-Only unless opted in; Unverified never allows R/W.
+        assert!(effective_read_write(true, VerificationTier::Verified, false));
+        assert!(!effective_read_write(true, VerificationTier::Experimental, false));
+        assert!(effective_read_write(true, VerificationTier::Experimental, true));
+        assert!(!effective_read_write(true, VerificationTier::Unverified, true));
+        assert!(!effective_read_write(false, VerificationTier::Verified, true));
+
+        // Verify FM24 flat layout uses 2023 age reference year & direct hidden offsets.
+        let s24 = schema_for(GameVersion::Fm24);
+        let p24 = LiveEntityPtrs::Player { uid: 42, ptr: base_ptr, person_off: 0 };
+        assert_eq!(p24.resolve("attributes.hidden.adaptability", s24).unwrap().address, base_ptr + 0x02F0);
+        assert_eq!(p24.resolve("attributes.ca", s24).unwrap().address, base_ptr + 0x0200);
+        let age24 = p24.resolve("age", s24).unwrap();
+        assert_eq!(age24.address, base_ptr + 0x02BE);
+        assert_eq!(age24.decode(&2000u16.to_le_bytes(), s24.age_reference_year), Some(FieldValue::U8(23)));
     }
 
     #[test]
@@ -1784,35 +1798,36 @@ mod tests {
 
     #[test]
     fn staff_disables_unverified_role_ptr_writes() {
+        let schema = schema_for(GameVersion::Fm26);
         let base_ptr = 0x7000_2000_0000u64;
         let s = LiveEntityPtrs::Staff {
             uid: 9876,
             ptr: base_ptr,
         };
-        assert_eq!(s.resolve("attributes.judging_ability").unwrap().address, base_ptr + 0x02C);
-        assert_eq!(s.resolve("attributes.goalkeeping_coaching").unwrap().address, base_ptr + 0x02B);
-        assert_eq!(s.resolve("attributes.defending_coaching").unwrap().address, base_ptr + 0x033);
-        assert_eq!(s.resolve("attributes.fitness_coaching").unwrap().address, base_ptr + 0x034);
-        assert_eq!(s.resolve("attributes.possession_coaching").unwrap().address, base_ptr + 0x035);
-        assert_eq!(s.resolve("attributes.technical_coaching").unwrap().address, base_ptr + 0x036);
-        assert_eq!(s.resolve("attributes.set_pieces_coaching").unwrap().address, base_ptr + 0x043);
-        assert_eq!(s.resolve("attributes.determination").unwrap().address, base_ptr + 0x01D);
-        assert_eq!(s.resolve("attributes.tactical_knowledge").unwrap().address, base_ptr + 0x031);
-        assert_eq!(s.resolve("attributes.data_analysis").unwrap().address, base_ptr + 0x03C);
-        assert_eq!(s.resolve("attributes.negotiating").unwrap().address, base_ptr + 0x041);
-        assert_eq!(s.resolve("attributes.judging_staff").unwrap().address, base_ptr + 0x042);
-        assert_eq!(s.resolve("attributes.physiotherapy").unwrap().address, base_ptr + 0x030);
-        assert_eq!(s.resolve("attributes.sports_science").unwrap().address, base_ptr + 0x03F);
-        assert_eq!(s.resolve("attributes.ca").unwrap().address, base_ptr + 0x0DA);
-        assert_eq!(s.resolve("attributes.adaptability").unwrap().address, base_ptr + 0x170);
-        assert_eq!(s.resolve("attributes.hidden.professionalism").unwrap().address, base_ptr + 0x174);
-        assert_eq!(s.resolve("attributes.hidden.controversy").unwrap().address, base_ptr + 0x177);
-        assert!(s.resolve("roles.manager").is_none());
-        assert!(s.resolve("roles.coach").is_none());
+        assert_eq!(s.resolve("attributes.judging_ability", schema).unwrap().address, base_ptr + 0x02C);
+        assert_eq!(s.resolve("attributes.goalkeeping_coaching", schema).unwrap().address, base_ptr + 0x02B);
+        assert_eq!(s.resolve("attributes.defending_coaching", schema).unwrap().address, base_ptr + 0x033);
+        assert_eq!(s.resolve("attributes.fitness_coaching", schema).unwrap().address, base_ptr + 0x034);
+        assert_eq!(s.resolve("attributes.possession_coaching", schema).unwrap().address, base_ptr + 0x035);
+        assert_eq!(s.resolve("attributes.technical_coaching", schema).unwrap().address, base_ptr + 0x036);
+        assert_eq!(s.resolve("attributes.set_pieces_coaching", schema).unwrap().address, base_ptr + 0x043);
+        assert_eq!(s.resolve("attributes.determination", schema).unwrap().address, base_ptr + 0x01D);
+        assert_eq!(s.resolve("attributes.tactical_knowledge", schema).unwrap().address, base_ptr + 0x031);
+        assert_eq!(s.resolve("attributes.data_analysis", schema).unwrap().address, base_ptr + 0x03C);
+        assert_eq!(s.resolve("attributes.negotiating", schema).unwrap().address, base_ptr + 0x041);
+        assert_eq!(s.resolve("attributes.judging_staff", schema).unwrap().address, base_ptr + 0x042);
+        assert_eq!(s.resolve("attributes.physiotherapy", schema).unwrap().address, base_ptr + 0x030);
+        assert_eq!(s.resolve("attributes.sports_science", schema).unwrap().address, base_ptr + 0x03F);
+        assert_eq!(s.resolve("attributes.ca", schema).unwrap().address, base_ptr + 0x0DA);
+        assert_eq!(s.resolve("attributes.adaptability", schema).unwrap().address, base_ptr + 0x170);
+        assert_eq!(s.resolve("attributes.hidden.professionalism", schema).unwrap().address, base_ptr + 0x174);
+        assert_eq!(s.resolve("attributes.hidden.controversy", schema).unwrap().address, base_ptr + 0x177);
+        assert!(s.resolve("roles.manager", schema).is_none());
+        assert!(s.resolve("roles.coach", schema).is_none());
 
-        // Ensure zero duplicate offsets across STAFF_ATTR_OFFSETS.
+        // Ensure zero duplicate offsets across staff schema.
         let mut seen = std::collections::HashSet::new();
-        for &(name, off, _) in STAFF_ATTR_OFFSETS {
+        for &(name, off, _) in schema.staff_attr_offsets {
             assert!(seen.insert(off), "duplicate staff offset {off:#x} on {name}");
         }
     }

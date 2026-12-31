@@ -1,0 +1,18 @@
+FMEditor — Linux x86_64 Release
+=================================
+
+1. Extract this archive anywhere.
+2. Run:
+     chmod +x install.sh
+     ./install.sh
+3. Launch "FMEditor" from your app drawer or run `fmeditor` in a terminal.
+
+Requirements:
+- Linux x86_64 with GTK 4 and libadwaita runtime libraries
+- For live memory editing: Football Manager running via Wine / Proton / Steam / Heroic / Lutris / Bottles
+  - FM26 (26.3.2): Verified Live R/W
+  - FM24 (fm.exe) & FM27 (game_plugin.dll): Experimental — defaults to Read-Only
+
+Safety:
+- Always keep Rolling 3-file Autosave enabled in Football Manager.
+- Save Guard keeps the newest 3 verified .fm snapshots in ~/.local/share/fmeditor/backups/auto-guard/.

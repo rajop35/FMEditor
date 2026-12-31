@@ -59,18 +59,24 @@ pub fn build(page: &gtk::Box) {
     // Real PE64 inspector
     let pe_panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
     pe_panel.add_css_class("retro-panel");
-    pe_panel.append(&section_label("PE64 Module Inspector (game_plugin.dll)"));
+    pe_panel.append(&section_label("PE64 Module Inspector (fm.exe / game_plugin.dll)"));
     let pe_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let game_combo = gtk::ComboBoxText::new();
+    for (id, label) in [("fm24", "FM24 (fm.exe)"), ("fm26", "FM26 (game_plugin.dll)"), ("fm27", "FM27 (game_plugin.dll)")] {
+        game_combo.append(Some(id), label);
+    }
+    game_combo.set_active_id(Some("fm26"));
     let pe_entry = gtk::Entry::new();
     pe_entry.set_hexpand(true);
-    pe_entry.set_placeholder_text(Some("Path to game_plugin.dll"));
-    let pe_btn = gtk::Button::with_label("Inspect DLL");
+    pe_entry.set_placeholder_text(Some("Path to fm.exe or game_plugin.dll"));
+    let pe_btn = gtk::Button::with_label("Inspect PE64");
     pe_btn.add_css_class("retro-gold");
+    pe_row.append(&game_combo);
     pe_row.append(&pe_entry);
     pe_row.append(&pe_btn);
     pe_panel.append(&pe_row);
 
-    let pe_out = gtk::Label::new(Some("Enter the path to a game_plugin.dll file to extract SizeOfImage, TimeDateStamp, product version, sections, and a skeleton TOML profile."));
+    let pe_out = gtk::Label::new(Some("Select a game version and enter the path to fm.exe (FM24) or game_plugin.dll (FM26/FM27) to extract SizeOfImage, TimeDateStamp, sections, and a skeleton TOML profile."));
     pe_out.add_css_class("retro-mono");
     pe_out.set_xalign(0.0);
     pe_out.set_wrap(true);
@@ -78,12 +84,18 @@ pub fn build(page: &gtk::Box) {
     pe_panel.append(&pe_out);
 
     let pe_out_cb = pe_out.clone();
+    let game_cb = game_combo.clone();
     pe_btn.connect_clicked(move |_| {
         let path_str = pe_entry.text().trim().to_owned();
         if path_str.is_empty() {
-            pe_out_cb.set_text("Enter a path to game_plugin.dll first.");
+            pe_out_cb.set_text("Enter a path to fm.exe or game_plugin.dll first.");
             return;
         }
+        let game = match game_cb.active_id().as_deref() {
+            Some("fm24") => fmeditor_core::game::GameVersion::Fm24,
+            Some("fm27") => fmeditor_core::game::GameVersion::Fm27,
+            _ => fmeditor_core::game::GameVersion::Fm26,
+        };
         let path = Path::new(&path_str);
         match fmeditor_linux::pe::parse_pe64_file(path) {
             Ok(info) => {
@@ -93,7 +105,11 @@ pub fn build(page: &gtk::Box) {
                     .map(|s| format!("  {:<10} VA={:#010x}  VSize={:#010x}  RawSize={:#010x}", s.name, s.virtual_address, s.virtual_size, s.raw_size))
                     .collect::<Vec<_>>()
                     .join("\n");
-                let skeleton = fmeditor_linux::profile::Profile::skeleton_from_pe(&info, "Local FM26 profile");
+                let skeleton = fmeditor_linux::profile::Profile::skeleton_from_pe_for(
+                    &info,
+                    game,
+                    &format!("Local {} profile", game.short_label()),
+                );
                 pe_out_cb.set_text(&format!(
                     "Product Version : {}\nTimeDateStamp   : {} ({:#x})\nSizeOfImage     : {} ({:#x})\nSections ({}):\n{sections}\n\n--- Skeleton TOML Profile ---\n{skeleton}",
                     info.product_version.as_deref().unwrap_or("n/a"),

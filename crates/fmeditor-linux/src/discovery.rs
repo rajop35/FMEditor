@@ -2,6 +2,7 @@ use crate::{
     maps::{map_image_range, read_process_maps, MapRegion},
     pe::{parse_pe64_file, Pe64Info},
 };
+use fmeditor_core::game::GameVersion;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -33,6 +34,7 @@ impl Launcher {
 #[derive(Debug, Clone)]
 pub struct ProcessCandidate {
     pub pid: u32,
+    pub game_version: Option<GameVersion>,
     pub executable: PathBuf,
     pub command_line: String,
     pub launcher: Launcher,
@@ -116,17 +118,48 @@ pub fn scan_processes() -> Vec<ProcessCandidate> {
                 lower.ends_with("/fm_data/plugins/x86_64/game_plugin.dll")
                     || lower.ends_with("/game_plugin.dll")
             };
-            let plugin_path = maps
+            let is_fm_exe = |p: &str| {
+                let lower = p.to_ascii_lowercase();
+                lower.ends_with("/fm.exe") || lower.ends_with("\\fm.exe")
+            };
+            let gp_path = maps
                 .iter()
                 .filter_map(|m| m.path.as_ref())
                 .find(|p| is_game_plugin(p))
                 .map(PathBuf::from);
+            let game_version = if let Some(ref gp) = gp_path {
+                GameVersion::from_hint(&gp.to_string_lossy())
+                    .or_else(|| GameVersion::from_hint(&command_line))
+                    .or(Some(GameVersion::Fm26))
+            } else {
+                match GameVersion::from_hint(&command_line) {
+                    Some(GameVersion::Fm24) => Some(GameVersion::Fm24),
+                    other => other,
+                }
+            };
+            let use_exe_module = gp_path.is_none() && game_version == Some(GameVersion::Fm24);
+            let plugin_path = if use_exe_module {
+                maps.iter()
+                    .filter_map(|m| m.path.as_ref())
+                    .find(|p| is_fm_exe(p))
+                    .map(PathBuf::from)
+            } else {
+                gp_path
+            };
             let plugin_info = plugin_path
                 .as_ref()
                 .and_then(|path| parse_pe64_file(path).ok());
             let module_base = maps
                 .iter()
-                .filter(|region| region.path.as_ref().is_some_and(|p| is_game_plugin(p)))
+                .filter(|region| {
+                    region.path.as_ref().is_some_and(|p| {
+                        if use_exe_module {
+                            is_fm_exe(p)
+                        } else {
+                            is_game_plugin(p)
+                        }
+                    })
+                })
                 .map(|region| region.start.saturating_sub(region.offset))
                 .min();
             let image_regions = match (module_base, plugin_info.as_ref()) {
@@ -140,6 +173,7 @@ pub fn scan_processes() -> Vec<ProcessCandidate> {
             );
             Some(ProcessCandidate {
                 pid,
+                game_version,
                 launcher,
                 executable: exe,
                 command_line,

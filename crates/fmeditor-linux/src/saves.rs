@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use fmeditor_core::game::GameVersion;
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
@@ -14,6 +15,7 @@ pub struct SaveFileInfo {
     pub fingerprint: String,
     pub source_hint: String,
     pub is_valid: bool,
+    pub game_version: Option<GameVersion>,
 }
 
 impl SaveFileInfo {
@@ -30,8 +32,12 @@ impl SaveFileInfo {
 }
 
 /// Fast 64-bit FNV-1a fingerprint across file size + head 64 KiB + tail 64 KiB.
-/// Avoids reading huge 100MB+ saves fully into RAM while detecting save changes reliably.
+/// Keeps existing `fm26-*` hashes identical so saved freeze profiles stay valid.
 pub fn fingerprint_save(path: &Path) -> std::io::Result<(u64, String)> {
+    fingerprint_save_for(path, GameVersion::Fm26)
+}
+
+pub fn fingerprint_save_for(path: &Path, version: GameVersion) -> std::io::Result<(u64, String)> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -55,7 +61,7 @@ pub fn fingerprint_save(path: &Path) -> std::io::Result<(u64, String)> {
         let n = file.read(&mut tail)?;
         feed(&tail[..n]);
     }
-    Ok((size, format!("fm26-{hash:016x}")))
+    Ok((size, format!("{}-{hash:016x}", version.fingerprint_prefix())))
 }
 
 const FMF_MAGIC: &[u8; 9] = b"\x02\x01fmf.\x08\x00\x00";
@@ -103,7 +109,9 @@ pub fn inspect_save(path: &Path, source_hint: impl Into<String>) -> Option<SaveF
     let name = path.file_name()?.to_string_lossy().into_owned();
     let meta = fs::metadata(path).ok()?;
     let modified = meta.modified().ok().map(DateTime::<Utc>::from);
-    let (size_bytes, fingerprint) = fingerprint_save(path).ok()?;
+    let game_version = GameVersion::from_hint(&path.to_string_lossy());
+    let (size_bytes, fingerprint) =
+        fingerprint_save_for(path, game_version.unwrap_or(GameVersion::Fm26)).ok()?;
     let is_valid = is_valid_fmf_save(path);
     Some(SaveFileInfo {
         path: path.to_path_buf(),
@@ -113,14 +121,26 @@ pub fn inspect_save(path: &Path, source_hint: impl Into<String>) -> Option<SaveF
         fingerprint,
         source_hint: source_hint.into(),
         is_valid,
+        game_version,
     })
+}
+
+pub fn discover_fm_saves(extra_roots: &[PathBuf]) -> Vec<SaveFileInfo> {
+    discover_fm26_saves(extra_roots)
 }
 
 pub fn discover_fm26_saves(extra_roots: &[PathBuf]) -> Vec<SaveFileInfo> {
     let mut search_roots: Vec<(PathBuf, &'static str)> = Vec::new();
     if let Some(home) = dirs::home_dir() {
-        search_roots.push((home.join("Documents/Sports Interactive/Football Manager 26/games"), "Native Documents"));
-        search_roots.push((home.join(".local/share/Sports Interactive/Football Manager 26/games"), "XDG Data"));
+        for game_dir in [
+            "Football Manager 2024/games",
+            "Football Manager 24/games",
+            "Football Manager 26/games",
+            "Football Manager 27/games",
+        ] {
+            search_roots.push((home.join("Documents/Sports Interactive").join(game_dir), "Native Documents"));
+            search_roots.push((home.join(".local/share/Sports Interactive").join(game_dir), "XDG Data"));
+        }
         search_roots.push((home.join(".wine/drive_c/users"), "Default Wine"));
         search_roots.push((home.join(".local/share/Steam/steamapps/compatdata"), "Steam Proton"));
         search_roots.push((home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata"), "Flatpak Steam"));

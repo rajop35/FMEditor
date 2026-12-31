@@ -8,3 +8,4 @@ pub mod pe;
 pub mod profile;
 pub mod saves;
 pub mod scanner;
+pub mod schemas;

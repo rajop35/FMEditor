@@ -1,0 +1,42 @@
+name: FM24 / FM27 Build Report
+description: Share PE64 metadata and live testing results for FM24 or FM27 builds
+title: "[Build]: FM__ "
+labels: [enhancement, compatibility]
+body:
+  - type: dropdown
+    id: game
+    attributes:
+      label: Game Version
+      options:
+        - FM24 (fm.exe)
+        - FM27 (game_plugin.dll)
+        - FM26 (other patch build)
+    validations:
+      required: true
+  - type: dropdown
+    id: launcher
+    attributes:
+      label: Storefront / Launcher
+      options:
+        - Steam / Proton
+        - Heroic (Epic / GOG)
+        - Lutris
+        - Bottles
+        - Custom Wine
+    validations:
+      required: true
+  - type: textarea
+    id: pe_info
+    attributes:
+      label: Scanner Tab PE64 Output
+      description: Paste TimeDateStamp, SizeOfImage, Product Version, and sections from the Scanner tab.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Read-Only & Experimental R/W Test Results
+      placeholder: Did player/club/staff names and CA/PA decode accurately? Did a single edit + Continue + Save work on a backup?
+    validations:
+      required: true

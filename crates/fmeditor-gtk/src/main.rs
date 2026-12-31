@@ -256,6 +256,7 @@ pub struct AppState {
     pub active_save_fingerprint: Rc<RefCell<String>>,
     pub active_save_name: Rc<RefCell<Option<String>>>,
     pub detected_pid: Rc<RefCell<Option<u32>>>,
+    pub allow_experimental_writes: Rc<std::cell::Cell<bool>>,
     pub status_label: gtk::Label,
     pub game_pill: gtk::Label,
     pub save_pill: gtk::Label,
@@ -524,7 +525,7 @@ impl AppState {
         let log = self.diag_log.clone();
         log.info(
             "Game Link",
-            "Re-scanning FM26 memory to refresh live entity pointers safely…",
+            "Re-scanning Football Manager memory to refresh live entity pointers safely…",
         );
 
         let (tx, rx) = async_channel::bounded(1);
@@ -535,14 +536,18 @@ impl AppState {
             let result = match chosen {
                 Some(cand) => {
                     let pid = cand.pid;
-                    fmeditor_linux::fm26_live::Fm26LiveBackend::attach_with_log(
+                    let game_label = cand
+                        .game_version
+                        .map(|g| g.short_label())
+                        .unwrap_or("FM");
+                    fmeditor_linux::fm26_live::LiveFmBackend::attach_with_log(
                         cand,
                         read_write,
                         Some(log_bg),
                     )
-                    .map(|be| (pid, be))
+                    .map(|be| (pid, game_label, be))
                 }
-                None => Err(anyhow::anyhow!("no running FM26 process with game_plugin.dll")),
+                None => Err(anyhow::anyhow!("no running FM24 / FM26 / FM27 process with a mapped game module")),
             };
             let _ = tx.send_blocking(result);
         });
@@ -550,10 +555,10 @@ impl AppState {
         let st = self.clone();
         glib::spawn_future_local(async move {
             match rx.recv().await {
-                Ok(Ok((pid, backend))) => {
+                Ok(Ok((pid, game_label, backend))) => {
                     *st.detected_pid.borrow_mut() = Some(pid);
                     let msg = format!(
-                        "Re-synced FM26 PID {pid} ({} players, {} clubs, {} staff) — Freeze protection active.",
+                        "Re-synced {game_label} PID {pid} ({} players, {} clubs, {} staff) — Freeze protection active.",
                         backend.entity_count(EntityKind::Player),
                         backend.entity_count(EntityKind::Club),
                         backend.entity_count(EntityKind::Staff),
@@ -969,7 +974,7 @@ fn main() -> glib::ExitCode {
 
     tracing_subscriber::fmt().with_env_filter("info").init();
     let app = adw::Application::builder()
-        .application_id("io.github.fmeditor.FMEditor")
+        .application_id("io.github.rajop35.FMEditor")
         .build();
     app.connect_activate(build_ui);
     // Strip our custom flags so GLib doesn't complain about unknown options.
@@ -1119,6 +1124,7 @@ fn build_ui(app: &adw::Application) {
         active_save_fingerprint: Rc::new(RefCell::new("demo-save-v1".into())),
         active_save_name: Rc::new(RefCell::new(None)),
         detected_pid: Rc::new(RefCell::new(None)),
+        allow_experimental_writes: Rc::new(std::cell::Cell::new(false)),
         status_label: status_label.clone(),
         game_pill: game_pill.clone(),
         save_pill: save_pill.clone(),
@@ -1131,7 +1137,7 @@ fn build_ui(app: &adw::Application) {
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("FMEditor 26")
+        .title("FMEditor")
         .default_width(1320)
         .default_height(840)
         .build();
@@ -1318,20 +1324,24 @@ fn build_ui(app: &adw::Application) {
             let result = match chosen {
                 Some(cand) => {
                     let pid = cand.pid;
-                    fmeditor_linux::fm26_live::Fm26LiveBackend::attach_with_log(cand, true, Some(log_aa))
-                        .map(|be| (pid, be))
+                    let game_label = cand
+                        .game_version
+                        .map(|g| g.short_label())
+                        .unwrap_or("FM");
+                    fmeditor_linux::fm26_live::LiveFmBackend::attach_with_log(cand, true, Some(log_aa))
+                        .map(|be| (pid, game_label, be))
                 }
-                None => Err(anyhow::anyhow!("no running FM26 process with game_plugin.dll")),
+                None => Err(anyhow::anyhow!("no running FM24 / FM26 / FM27 process with a mapped game module")),
             };
             let _ = tx.send_blocking(result);
         });
         let st_aa = state.clone();
         glib::spawn_future_local(async move {
             match rx.recv().await {
-                Ok(Ok((pid, backend))) => {
+                Ok(Ok((pid, game_label, backend))) => {
                     *st_aa.detected_pid.borrow_mut() = Some(pid);
                     let msg = format!(
-                        "Auto-attached to FM26 PID {pid} ({} players, {} clubs, {} staff).",
+                        "Auto-attached to {game_label} PID {pid} ({} players, {} clubs, {} staff).",
                         backend.entity_count(fmeditor_core::EntityKind::Player),
                         backend.entity_count(fmeditor_core::EntityKind::Club),
                         backend.entity_count(fmeditor_core::EntityKind::Staff),

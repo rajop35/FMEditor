@@ -4,6 +4,7 @@ pub mod diag_log;
 pub mod export;
 pub mod filter;
 pub mod freeze;
+pub mod game;
 pub mod journal;
 pub mod leagues;
 pub mod mock;

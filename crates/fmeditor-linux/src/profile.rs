@@ -1,4 +1,5 @@
 use crate::pe::Pe64Info;
+use fmeditor_core::game::GameVersion;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -62,13 +63,17 @@ impl Profile {
     }
 
     pub fn is_version_match(&self, info: &Pe64Info) -> bool {
+        self.is_version_match_for(info, GameVersion::Fm26)
+    }
+
+    pub fn is_version_match_for(&self, info: &Pe64Info, game: GameVersion) -> bool {
         let version_ok = match info.product_version.as_deref() {
             Some(ver) if !ver.is_empty() => !self.version.is_empty() && self.version == ver,
             _ => true,
         };
         self.status.eq_ignore_ascii_case("verified")
-            && self.game == "Football Manager 26"
-            && self.module.eq_ignore_ascii_case("game_plugin.dll")
+            && self.game == game.display_name()
+            && self.module.eq_ignore_ascii_case(game.module_name())
             && self.timestamp != 0
             && self.size_of_image != 0
             && self.timestamp == info.time_date_stamp
@@ -175,11 +180,15 @@ impl Profile {
     }
 
     pub fn skeleton_from_pe(info: &Pe64Info, label: &str) -> String {
+        Self::skeleton_from_pe_for(info, GameVersion::Fm26, label)
+    }
+
+    pub fn skeleton_from_pe_for(info: &Pe64Info, game: GameVersion, label: &str) -> String {
         format!(
             r#"# Generated unverified skeleton profile — fill in independently verified RVAs before setting status = "verified".
 name = "{label}"
-game = "Football Manager 26"
-module = "game_plugin.dll"
+game = "{game_name}"
+module = "{module_name}"
 status = "unverified"
 version = "{version}"
 timestamp = {timestamp}
@@ -192,6 +201,8 @@ type = "u32"
 width = 4
 expected = 0
 "#,
+            game_name = game.display_name(),
+            module_name = game.module_name(),
             version = info.product_version.clone().unwrap_or_default(),
             timestamp = info.time_date_stamp,
             size = info.size_of_image,

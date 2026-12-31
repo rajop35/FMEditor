@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a crash, UI freeze, or unexpected behavior in FMEditor
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: FMEditor Version
+      placeholder: v2.5.0
+    validations:
+      required: true
+  - type: dropdown
+    id: game
+    attributes:
+      label: Football Manager Version
+      options:
+        - FM26
+        - FM24
+        - FM27
+        - Demo Mode
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: What did you click or apply right before the issue happened?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: FMEditor Logs Tab Output
+      render: text
