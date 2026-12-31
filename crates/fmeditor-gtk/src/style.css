@@ -1,23 +1,26 @@
-/* Atlantic slate: deep mineral surfaces, sea-glass focus, restrained copper. */
-@define-color canvas #10181d;
-@define-color sidebar #131e24;
-@define-color surface #18242b;
-@define-color surface-raised #202e36;
-@define-color surface-hover #26373f;
-@define-color border #31434b;
-@define-color border-strong #49616a;
-@define-color text #e5e9e5;
-@define-color text-secondary #a9b5b8;
-@define-color text-muted #9aaab0;
-@define-color accent #78c6b7;
-@define-color accent-deep #24574f;
-@define-color accent-hover #2d6c62;
-@define-color copper #d1a16f;
-@define-color copper-deep #60472f;
-@define-color success #8cbea0;
-@define-color warning #dfb875;
-@define-color danger #d68181;
-@define-color info #8ebbd0;
+/* Atlantic Slate 2.0: crisp 4-tier mineral elevation, sea-glass focus, restrained copper.
+ * Pure solid/alpha fills with zero expensive blur passes for locked-smooth 60–144Hz scrolling. */
+@define-color canvas #0c1216;
+@define-color sidebar #111a20;
+@define-color surface #162129;
+@define-color surface-raised #1d2b34;
+@define-color surface-hover #243641;
+@define-color border alpha(#8ab0be, 0.14);
+@define-color border-strong alpha(#99c0cf, 0.24);
+@define-color text #eef2ef;
+@define-color text-secondary #9eb0b5;
+@define-color text-muted #73878e;
+@define-color accent #5fd3bd;
+@define-color accent-soft alpha(#5fd3bd, 0.14);
+@define-color accent-deep #1d4d45;
+@define-color accent-hover #256157;
+@define-color copper #dda76c;
+@define-color copper-soft alpha(#dda76c, 0.14);
+@define-color copper-deep #543d26;
+@define-color success #6bd39c;
+@define-color warning #e8bd6a;
+@define-color danger #e3797d;
+@define-color info #77b9dc;
 
 window,
 .background {
@@ -30,62 +33,66 @@ window,
 headerbar {
     background-color: @sidebar;
     border-bottom: 1px solid @border;
-    min-height: 48px;
-    padding: 2px 10px;
+    box-shadow: inset 0 -1px 0 alpha(black, 0.22);
+    min-height: 50px;
+    padding: 4px 12px;
 }
 
 headerbar title {
     color: @text;
     font-weight: 700;
+    letter-spacing: 0.2px;
 }
 
 .retro-brand {
-    color: @accent;
+    color: @text;
     font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
-    font-size: 14px;
-    font-weight: 750;
-    letter-spacing: 0.3px;
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.35px;
 }
 
 .retro-subtitle {
     color: @text-muted;
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 10px;
-    letter-spacing: 0.2px;
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.15px;
 }
 
 .led-pill {
     border: 1px solid @border-strong;
-    border-radius: 6px;
+    border-radius: 999px;
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: 10px;
     font-weight: 700;
-    letter-spacing: 0.2px;
-    padding: 4px 9px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.25px;
+    padding: 4px 10px;
 }
 
 .led-demo {
-    background-color: #20372d;
-    border-color: #49765d;
-    color: #b6ddc2;
+    background-color: alpha(#3dbb7c, 0.14);
+    border-color: alpha(#6bd39c, 0.42);
+    color: #9be8bf;
 }
 
 .led-ro {
-    background-color: #3a3023;
-    border-color: #806544;
-    color: #f0cf9a;
+    background-color: alpha(#dda76c, 0.14);
+    border-color: alpha(#e8bd6a, 0.42);
+    color: #f4d69f;
 }
 
 .led-rw {
-    background-color: #1d3c37;
-    border-color: #477a70;
-    color: #a4e0d4;
+    background-color: alpha(#5fd3bd, 0.16);
+    border-color: alpha(#5fd3bd, 0.48);
+    color: #9ef0df;
 }
 
 .led-freeze {
-    background-color: #203735;
-    border-color: #4a7c73;
-    color: #b4e2d8;
+    background-color: alpha(#5fd3bd, 0.14);
+    border-color: alpha(#5fd3bd, 0.4);
+    color: #b4efe2;
 }
 
 .led-freeze-idle {
@@ -97,8 +104,9 @@ headerbar title {
 .conn-card {
     background-color: @surface;
     border: 1px solid @border;
-    border-radius: 7px;
-    padding: 9px 12px;
+    border-radius: 9px;
+    box-shadow: inset 0 1px 0 alpha(white, 0.035);
+    padding: 11px 14px;
 }
 
 .conn-ok { border-left: 3px solid @success; }
@@ -111,6 +119,7 @@ headerbar title {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: 13px;
     font-weight: 700;
+    font-variant-numeric: tabular-nums;
 }
 
 .conn-val-ok { color: @success; }
@@ -121,47 +130,52 @@ headerbar title {
 stacksidebar list {
     background-color: @sidebar;
     border-right: 1px solid @border;
-    padding: 7px;
+    padding: 8px;
 }
 
 stacksidebar row {
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: 7px;
     color: @text-secondary;
     font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
     font-size: 13px;
     font-weight: 600;
-    margin: 2px;
-    padding: 9px 11px;
+    margin: 1px 2px;
+    padding: 8px 12px;
+    transition: background-color 100ms ease, color 100ms ease;
 }
 
 stacksidebar row:hover {
-    background-color: @surface-raised;
-    border-color: @border;
+    background-color: alpha(white, 0.045);
     color: @text;
 }
 
 stacksidebar row:selected {
-    background-color: #203a38;
-    border-color: #3b6962;
+    background-color: @accent-soft;
+    border-color: alpha(@accent, 0.25);
     box-shadow: inset 3px 0 0 @accent;
-    color: #c1e9e1;
+    color: #bdf7ea;
+}
+
+stacksidebar row:focus-visible {
+    outline: 2px solid alpha(@accent, 0.65);
+    outline-offset: 1px;
 }
 
 .retro-heading {
     color: @text;
     font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
-    font-size: 21px;
-    font-weight: 750;
-    letter-spacing: 0.1px;
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: 0.2px;
 }
 
 .retro-section {
     color: @copper;
     font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.7px;
+    font-size: 10.5px;
+    font-weight: 750;
+    letter-spacing: 0.85px;
 }
 
 .retro-dim {
@@ -172,38 +186,44 @@ stacksidebar row:selected {
 .retro-mono {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: 11px;
+    font-variant-numeric: tabular-nums;
 }
 
 .retro-banner {
     background-color: @surface;
     border: 1px solid @border;
-    border-radius: 7px;
-    padding: 12px 14px;
+    border-left: 3px solid @accent;
+    border-radius: 9px;
+    box-shadow: inset 0 1px 0 alpha(white, 0.04);
+    padding: 12px 15px;
 }
 
 .retro-panel {
     background-color: @surface;
     border: 1px solid @border;
-    border-radius: 8px;
-    padding: 12px 14px;
+    border-radius: 10px;
+    box-shadow: inset 0 1px 0 alpha(white, 0.03);
+    padding: 13px 15px;
 }
 
 expander title {
     border-radius: 6px;
     color: @text;
     font-weight: 600;
-    padding: 4px 6px;
+    padding: 5px 8px;
+    transition: background-color 100ms ease;
 }
 
 expander title:hover {
-    background-color: @surface-raised;
+    background-color: alpha(white, 0.05);
 }
 
 .retro-stat {
     background-color: @surface;
     border: 1px solid @border;
-    border-radius: 7px;
-    padding: 10px 14px;
+    border-radius: 9px;
+    box-shadow: inset 0 1px 0 alpha(white, 0.035);
+    padding: 11px 14px;
 }
 
 .retro-stat-value {
@@ -211,6 +231,7 @@ expander title:hover {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: 22px;
     font-weight: 700;
+    font-variant-numeric: tabular-nums;
 }
 
 .retro-stat-label {
@@ -218,62 +239,69 @@ expander title:hover {
     font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
     font-size: 10px;
     font-weight: 700;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.65px;
 }
 
 .retro-list {
     background-color: @sidebar;
     border: 1px solid @border;
-    border-radius: 7px;
+    border-radius: 9px;
 }
 
 .retro-list row {
-    border-bottom: 1px solid #25353c;
+    border-bottom: 1px solid alpha(#8ab0be, 0.08);
     color: @text;
-    padding: 4px 6px;
+    padding: 5px 8px;
+    transition: background-color 90ms ease;
 }
 
 .retro-list row:hover {
-    background-color: @surface-raised;
+    background-color: alpha(white, 0.04);
 }
 
 .retro-list row:selected {
-    background-color: #203a38;
+    background-color: @accent-soft;
     box-shadow: inset 3px 0 0 @accent;
-    color: #f2f7f4;
+    color: #f4fbf8;
 }
 
 button {
     background-color: @surface-raised;
     border: 1px solid @border-strong;
-    border-radius: 6px;
-    box-shadow: none;
+    border-radius: 7px;
+    box-shadow: inset 0 1px 0 alpha(white, 0.04);
     color: @text;
     font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
     font-size: 12px;
     font-weight: 600;
-    padding: 6px 11px;
-    transition: background-color 120ms ease, border-color 120ms ease;
+    padding: 6px 12px;
+    transition: background-color 100ms ease, border-color 100ms ease;
 }
 
 button:hover {
     background-color: @surface-hover;
-    border-color: @accent;
-    color: #f4fbf8;
+    border-color: alpha(@accent, 0.72);
+    color: #f7fcf9;
 }
 
 button:active {
     background-color: @accent-deep;
+    box-shadow: none;
+}
+
+button:focus-visible {
+    outline: 2px solid alpha(@accent, 0.65);
+    outline-offset: 1px;
 }
 
 button:disabled {
-    opacity: 0.48;
+    opacity: 0.42;
 }
 
 button.retro-accent {
     background-color: @accent-deep;
-    border-color: #4f9185;
-    color: #e2f5f0;
+    border-color: alpha(@accent, 0.55);
+    color: #e6faf4;
 }
 
 button.retro-accent:hover {
@@ -283,49 +311,56 @@ button.retro-accent:hover {
 
 button.retro-gold {
     background-color: @copper-deep;
-    border-color: #9c7951;
-    color: #f4dfc3;
+    border-color: alpha(@copper, 0.58);
+    color: #f8e4c8;
 }
 
 button.retro-gold:hover {
-    background-color: #765735;
+    background-color: #6b4e2f;
     border-color: @copper;
 }
 
 button.retro-danger {
-    background-color: #542f34;
-    border-color: #8d565b;
-    color: #f2d5d5;
+    background-color: #4f282d;
+    border-color: alpha(@danger, 0.52);
+    color: #f8d9da;
 }
 
 button.retro-danger:hover {
-    background-color: #69383d;
+    background-color: #653339;
     border-color: @danger;
 }
 
 button.retro-freeze-on {
-    background-color: #254451;
-    border-color: #5b8a9b;
-    color: #d3edf4;
+    background-color: #1f3f4c;
+    border-color: alpha(@info, 0.58);
+    color: #d7f0fb;
 }
 
 entry,
 spinbutton,
 spinbutton text,
 combobox button {
-    background-color: #121c22;
+    background-color: #0e171c;
     border: 1px solid @border;
-    border-radius: 6px;
+    border-radius: 7px;
     color: @text;
     font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
     font-size: 12px;
-    padding-left: 7px;
-    padding-right: 7px;
+    padding-left: 8px;
+    padding-right: 8px;
+    transition: border-color 100ms ease, background-color 100ms ease;
+}
+
+entry:hover,
+combobox button:hover {
+    border-color: @border-strong;
 }
 
 entry:focus,
 spinbutton:focus-within,
 combobox:focus-within {
+    background-color: #111c22;
     border-color: @accent;
 }
 
@@ -335,114 +370,137 @@ textview text selection {
     color: #f3fbf8;
 }
 
+checkbutton {
+    color: @text-secondary;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+checkbutton:hover {
+    color: @text;
+}
+
 checkbutton check,
 checkbutton radio {
     background-color: @surface-raised;
     border: 1px solid @border-strong;
-    border-radius: 4px;
+    border-radius: 5px;
+    min-width: 15px;
+    min-height: 15px;
 }
 
 checkbutton check:checked,
 checkbutton radio:checked {
     background-color: @accent-deep;
     border-color: @accent;
-    color: #f3fbf8;
+    color: #e6faf4;
 }
 
 notebook header {
-    background-color: @sidebar;
+    background-color: transparent;
     border-bottom: 1px solid @border;
 }
 
 notebook tab {
-    border: 1px solid transparent;
-    border-bottom: none;
+    background-color: transparent;
+    border: none;
     border-radius: 6px 6px 0 0;
     color: @text-secondary;
     font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
     font-size: 11px;
-    font-weight: 650;
-    padding: 7px 12px;
+    font-weight: 700;
+    letter-spacing: 0.45px;
+    padding: 8px 14px;
+    transition: color 100ms ease, background-color 100ms ease;
 }
 
 notebook tab:hover {
+    background-color: alpha(white, 0.035);
     color: @text;
 }
 
 notebook tab:checked {
-    background-color: @surface;
-    border-color: @border;
+    background-color: alpha(@accent, 0.08);
+    box-shadow: inset 0 -2px 0 @accent;
     color: @accent;
 }
 
 .attr-row {
-    background-color: #142026;
-    border: none;
-    border-radius: 6px;
-    padding: 5px 8px;
+    background-color: #111c23;
+    border: 1px solid alpha(#8ab0be, 0.07);
+    border-radius: 7px;
+    padding: 6px 10px;
+}
+
+.attr-row:hover {
+    background-color: #15222b;
+    border-color: alpha(#8ab0be, 0.14);
 }
 
 .club-draft-row {
-    border-bottom: 1px solid #25353c;
+    border-bottom: 1px solid alpha(#8ab0be, 0.09);
     padding: 6px 4px;
 }
 
 .attr-badge {
-    border-radius: 5px;
+    border-radius: 6px;
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: 12px;
     font-weight: 700;
-    min-width: 28px;
-    padding: 2px 5px;
-}
-
-.attr-poor {
-    background-color: #482d32;
-    border: 1px solid #8e555c;
-    color: #efb1b2;
-}
-
-.attr-mid {
-    background-color: #29363b;
-    border: 1px solid #4d6067;
-    color: #c3ced0;
-}
-
-.attr-good {
-    background-color: #463b2d;
-    border: 1px solid #94734b;
-    color: #e9c99d;
-}
-
-.attr-elite {
-    background-color: #24413a;
-    border: 1px solid #568c7e;
-    color: #a9dfd1;
-}
-
-.chip {
-    border-radius: 5px;
-    font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
-    font-size: 10px;
-    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    min-width: 30px;
     padding: 2px 6px;
 }
 
-.chip-inj { background-color: #482d32; border: 1px solid #8e555c; color: #f0b8b9; }
-.chip-ban { background-color: #463827; border: 1px solid #8f6e47; color: #edd1a6; }
-.chip-unh { background-color: #36352d; border: 1px solid #75725e; color: #dad7c4; }
-.chip-loan { background-color: #26363c; border: 1px solid #537079; color: #bed4da; }
-.chip-ok { background-color: #223d37; border: 1px solid #4e8376; color: #b0e0d3; }
-.chip-gold { background-color: #443829; border: 1px solid #8f704a; color: #ecd0a4; }
+.attr-poor {
+    background-color: alpha(#e3797d, 0.16);
+    border: 1px solid alpha(#e3797d, 0.45);
+    color: #f6b3b6;
+}
 
-.diff-changed { color: @success; font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; }
-.diff-clamped { color: @warning; font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; }
-.diff-skipped { color: @danger; font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; }
-.diff-unchanged { color: @text-muted; font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; }
+.attr-mid {
+    background-color: alpha(#8ea4ac, 0.14);
+    border: 1px solid alpha(#8ea4ac, 0.34);
+    color: #cbd6da;
+}
+
+.attr-good {
+    background-color: alpha(#e8bd6a, 0.16);
+    border: 1px solid alpha(#e8bd6a, 0.45);
+    color: #f4d392;
+}
+
+.attr-elite {
+    background-color: alpha(#5fd3bd, 0.18);
+    border: 1px solid alpha(#5fd3bd, 0.52);
+    color: #9ff3e2;
+}
+
+.chip {
+    border-radius: 6px;
+    font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
+    font-size: 10px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.2px;
+    padding: 2px 7px;
+}
+
+.chip-inj { background-color: alpha(#e3797d, 0.16); border: 1px solid alpha(#e3797d, 0.46); color: #f6b8bb; }
+.chip-ban { background-color: alpha(#e8bd6a, 0.16); border: 1px solid alpha(#e8bd6a, 0.46); color: #f5d89e; }
+.chip-unh { background-color: alpha(#c7c4ad, 0.14); border: 1px solid alpha(#c7c4ad, 0.36); color: #dfdcc7; }
+.chip-loan { background-color: alpha(#77b9dc, 0.15); border: 1px solid alpha(#77b9dc, 0.42); color: #b7dcf1; }
+.chip-ok { background-color: alpha(#5fd3bd, 0.16); border: 1px solid alpha(#5fd3bd, 0.46); color: #a4f1e1; }
+.chip-gold { background-color: alpha(#dda76c, 0.16); border: 1px solid alpha(#dda76c, 0.46); color: #f5d4aa; }
+
+.diff-changed { color: @success; font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-variant-numeric: tabular-nums; }
+.diff-clamped { color: @warning; font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-variant-numeric: tabular-nums; }
+.diff-skipped { color: @danger; font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-variant-numeric: tabular-nums; }
+.diff-unchanged { color: @text-muted; font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-variant-numeric: tabular-nums; }
 
 .kit-swatch {
     border: 1px solid @border-strong;
-    border-radius: 6px;
+    border-radius: 7px;
     min-width: 64px;
     min-height: 44px;
 }
@@ -453,18 +511,20 @@ notebook tab:checked {
     color: @text-secondary;
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: 10px;
-    padding: 5px 12px;
+    font-variant-numeric: tabular-nums;
+    padding: 5px 14px;
 }
 
 scrollbar slider {
-    background-color: #40545c;
-    border-radius: 5px;
-    min-width: 8px;
-    min-height: 8px;
+    background-color: alpha(#8ab0be, 0.28);
+    border-radius: 999px;
+    min-width: 7px;
+    min-height: 7px;
+    transition: background-color 100ms ease;
 }
 
 scrollbar slider:hover {
-    background-color: @accent;
+    background-color: alpha(@accent, 0.72);
 }
 
 separator {
@@ -475,8 +535,8 @@ popover,
 popover contents,
 tooltip {
     background-color: @surface-raised;
-    border: 1px solid @border;
-    border-radius: 7px;
+    border: 1px solid @border-strong;
+    border-radius: 9px;
     color: @text;
 }
 

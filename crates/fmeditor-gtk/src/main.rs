@@ -1277,7 +1277,7 @@ fn build_ui(app: &adw::Application) {
     ram_pill.set_tooltip_text(Some("Live resident RAM (VmRSS) used by FMEditor from /proc/self/statm"));
     ram_pill.set_halign(gtk::Align::End);
     ram_pill.set_hexpand(true);
-    let hint = gtk::Label::new(Some("CTRL+Z UNDO  •  CTRL+SHIFT+Z REDO"));
+    let hint = gtk::Label::new(Some("CTRL+B SIDEBAR  •  CTRL+Z UNDO  •  CTRL+SHIFT+Z REDO"));
     hint.set_halign(gtk::Align::End);
     statusbar.append(&ram_pill);
     statusbar.append(&hint);

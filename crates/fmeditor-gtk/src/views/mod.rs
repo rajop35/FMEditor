@@ -74,11 +74,11 @@ pub fn navigation_list(stack: &gtk::Stack) -> gtk::Widget {
 }
 
 fn page(title: &str, subtitle: &str) -> gtk::Box {
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    page.set_margin_top(14);
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    page.set_margin_top(16);
     page.set_margin_bottom(14);
-    page.set_margin_start(18);
-    page.set_margin_end(18);
+    page.set_margin_start(20);
+    page.set_margin_end(20);
 
     let header = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let heading = gtk::Label::new(Some(&title.to_uppercase()));

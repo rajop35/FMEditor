@@ -302,7 +302,8 @@ pub fn build(page: &gtk::Box, state: &AppState) {
     let debounced_club = debounce(std::time::Duration::from_millis(60), move || rl_club());
     club_search.connect_search_changed(move |_| debounced_club());
     let rl_role = Rc::clone(&render_list);
-    role_combo.connect_changed(move |_| rl_role());
+    let debounced_role = debounce(std::time::Duration::from_millis(25), move || rl_role());
+    role_combo.connect_changed(move |_| debounced_role());
 
     let filt_sel = Rc::clone(&filtered_ids);
     let sel_id = Rc::clone(&selected_id);
@@ -352,48 +353,123 @@ fn populate_staff_detail(container: &gtk::Box, staff: &Entity, state: &AppState)
         Some(FieldValue::String(r)) => r.as_str(),
         _ => "Staff",
     };
+    let ca = staff.field("attributes.ca").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let pa = staff.field("attributes.pa").and_then(FieldValue::as_f64).unwrap_or(0.0);
+    let rep = staff.field("reputation").and_then(FieldValue::as_f64).unwrap_or(0.0);
     banner.append(&title);
     banner.append(&chip(&role.to_uppercase(), "chip-gold"));
+    banner.append(&chip(&format!("CA {ca:.0}/{pa:.0}"), "chip-ok"));
+    if rep > 0.0 {
+        banner.append(&chip(&format!("REP {rep:.0}"), "chip-loan"));
+    }
     banner.append(&saved_lists::add_to_list_button(staff.id, state));
     banner.append(&saved_lists::quick_add_button(staff.id, state, false));
     container.append(&banner);
     attribute_toolbar::append(container, staff, state);
 
-    let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    panel.add_css_class("retro-panel");
-    panel.append(&section_label("Coaching, Mental & Scouting Attributes (1–20)"));
-    let grid = gtk::Grid::new();
-    grid.set_row_spacing(6);
-    grid.set_column_spacing(8);
-    for (idx, path_str) in STAFF_ATTRS.iter().enumerate() {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row.add_css_class("attr-row");
-        row.set_hexpand(true);
-        let lbl = gtk::Label::new(Some(&pretty_field(path_str)));
-        lbl.set_xalign(0.0);
-        lbl.set_hexpand(true);
-        let path = FieldPath::from(*path_str);
-        let old = staff.fields.get(&path).cloned();
-        let val = old.as_ref().and_then(FieldValue::as_f64).unwrap_or(1.0);
-        let spin = gtk::SpinButton::with_range(1.0, 20.0, 1.0);
-        spin.set_value(val);
-        let btn = gtk::Button::with_label("SET");
-        let st = state.clone();
-        let sid = staff.id;
-        let spin_cb = spin.clone();
-        btn.connect_clicked(move |_| {
-            let Some(old_v) = old.clone() else { return };
-            let Some(new_v) = old_v.with_numeric(spin_cb.value().clamp(1.0, 20.0)) else { return };
-            let mut tx = BTreeMap::new();
-            tx.insert(sid, ([(path.clone(), old_v)].into(), [(path.clone(), new_v)].into()));
-            let _ = st.commit_batch(format!("Staff edit {}", pretty_field(&path.0)), &tx);
-        });
-        row.append(&lbl);
-        row.append(&attr_badge(val));
-        row.append(&spin);
-        row.append(&btn);
-        grid.attach(&row, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+    const CATEGORIES: &[(&str, &[(&str, &str)])] = &[
+        (
+            "COACHING",
+            &[
+                ("attributes.coaching", "Attacking (Coaching)"),
+                ("attributes.defending_coaching", "Defending"),
+                ("attributes.fitness_coaching", "Fitness"),
+                ("attributes.goalkeeping_coaching", "Goalkeeping"),
+                ("attributes.possession_coaching", "Possession"),
+                ("attributes.technical_coaching", "Technical"),
+                ("attributes.tactical", "Tactical"),
+                ("attributes.set_pieces_coaching", "Set Pieces"),
+                ("attributes.working_with_youngsters", "Working w/ Youngsters"),
+            ],
+        ),
+        (
+            "MENTAL",
+            &[
+                ("attributes.determination", "Determination"),
+                ("attributes.man_management", "Man Management"),
+                ("attributes.motivating", "Motivating"),
+                ("attributes.discipline", "Discipline (Authority)"),
+            ],
+        ),
+        (
+            "KNOWLEDGE",
+            &[
+                ("attributes.judging_ability", "Judging Ability"),
+                ("attributes.judging_potential", "Judging Potential"),
+                ("attributes.judging_staff", "Judging Staff"),
+                ("attributes.tactical_knowledge", "Tactical Knowledge"),
+                ("attributes.data_analysis", "Data Analysis"),
+                ("attributes.negotiating", "Negotiating"),
+            ],
+        ),
+        (
+            "MEDICAL",
+            &[
+                ("attributes.physiotherapy", "Physiotherapy"),
+                ("attributes.sports_science", "Sports Science"),
+            ],
+        ),
+        (
+            "PERSONALITY",
+            &[
+                ("attributes.adaptability", "Adaptability"),
+                ("attributes.hidden.ambition", "Ambition"),
+                ("attributes.hidden.loyalty", "Loyalty"),
+                ("attributes.hidden.pressure", "Pressure"),
+                ("attributes.hidden.professionalism", "Professionalism"),
+                ("attributes.hidden.sportsmanship", "Sportsmanship"),
+                ("attributes.hidden.temperament", "Temperament"),
+                ("attributes.hidden.controversy", "Controversy"),
+            ],
+        ),
+    ];
+
+    let notebook = gtk::Notebook::new();
+    notebook.set_vexpand(true);
+    for &(tab_title, items) in CATEGORIES {
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        panel.set_margin_top(12);
+        panel.set_margin_bottom(12);
+        panel.set_margin_start(10);
+        panel.set_margin_end(10);
+        let grid = gtk::Grid::new();
+        grid.set_row_spacing(6);
+        grid.set_column_spacing(10);
+        for (idx, &(path_str, label_text)) in items.iter().enumerate() {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.add_css_class("attr-row");
+            row.set_hexpand(true);
+            let lbl = gtk::Label::new(Some(label_text));
+            lbl.set_xalign(0.0);
+            lbl.set_hexpand(true);
+            let path = FieldPath::from(path_str);
+            let old = staff.fields.get(&path).cloned();
+            let has_field = old.is_some();
+            let val = old.as_ref().and_then(FieldValue::as_f64).unwrap_or(1.0);
+            let spin = gtk::SpinButton::with_range(1.0, 20.0, 1.0);
+            spin.set_value(val);
+            spin.set_sensitive(has_field);
+            let btn = gtk::Button::with_label("SET");
+            btn.set_sensitive(has_field);
+            let st = state.clone();
+            let sid = staff.id;
+            let spin_cb = spin.clone();
+            btn.connect_clicked(move |_| {
+                let Some(old_v) = old.clone() else { return };
+                let Some(new_v) = old_v.with_numeric(spin_cb.value().clamp(1.0, 20.0)) else { return };
+                let mut tx = BTreeMap::new();
+                tx.insert(sid, ([(path.clone(), old_v)].into(), [(path.clone(), new_v)].into()));
+                let _ = st.commit_batch(format!("Staff edit {}", pretty_field(&path.0)), &tx);
+            });
+            row.append(&lbl);
+            row.append(&attr_badge(val));
+            row.append(&spin);
+            row.append(&btn);
+            grid.attach(&row, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+        }
+        panel.append(&grid);
+        notebook.append_page(&panel, Some(&gtk::Label::new(Some(tab_title))));
     }
-    panel.append(&grid);
-    container.append(&panel);
+    container.append(&notebook);
+    let _ = STAFF_ATTRS;
 }
