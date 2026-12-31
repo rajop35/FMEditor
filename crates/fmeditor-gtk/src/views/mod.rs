@@ -6,6 +6,7 @@ mod compare;
 mod dashboard;
 mod journal;
 mod logs;
+mod nations;
 mod player_filters;
 mod players;
 mod profile;
@@ -33,6 +34,7 @@ pub fn build_stack(state: &AppState) -> gtk::Stack {
             "compare" => compare::build(&page, state),
             "bulk" => bulk_edit::build(&page, state),
             "clubs" => clubs::build(&page, state),
+            "nations" => nations::build(&page, state),
             "staff" => staff::build(&page, state),
             "autopick" => auto_pick::build(&page, state),
             "templates" => templates::build(&page, state),
@@ -94,13 +96,14 @@ fn page(title: &str, subtitle: &str) -> gtk::Box {
     page
 }
 
-fn views() -> [(&'static str, &'static str, &'static str); 11] {
+fn views() -> [(&'static str, &'static str, &'static str); 12] {
     [
         ("dashboard", "Dashboard", "Process link, save files, and status"),
         ("players", "Players", "Search and edit player attributes"),
         ("compare", "Compare", "Compare two players side-by-side"),
         ("bulk", "Bulk Edit", "Apply formulas with preview and undo"),
         ("clubs", "Clubs", "Finances, facilities, kits, and squad"),
+        ("nations", "Nations", "National pools, safe boosts, and stats"),
         ("staff", "Staff", "Coaches, scouts, and transfers"),
         ("autopick", "Scout Drafts", "Draft balanced players from any league"),
         ("templates", "Templates", "Saved lists and reusable presets"),
